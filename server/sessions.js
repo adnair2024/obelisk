@@ -78,7 +78,7 @@ export function listSessions({ roots = configRoots(), alive = pidAlive, withActi
   }
   return [...byId.values()]
     .map((e) => ({
-      sessionId: e.sessionId, pid: e.pid, name: e.name, project: e.cwd.split('/').filter(Boolean).pop() || '', cwd: e.cwd,
+      sessionId: e.sessionId, pid: e.pid, name: e.name, project: e.cwd.split(/[\\/]/).filter(Boolean).pop() || '', cwd: e.cwd,
       status: e.status, waitingFor: e.waitingFor, kind: e.kind, entrypoint: e.entrypoint, version: e.version,
       startedAt: e.startedAt, updatedAt: e.updatedAt,
       steerable: !!e.socketPath && existsSync(e.socketPath),
@@ -90,6 +90,9 @@ export function listSessions({ roots = configRoots(), alive = pidAlive, withActi
 
 export const publicSession = ({ _socket, ...rest }) => rest;
 
+// Unix: a *.sock file. Windows: Claude Code uses a named pipe (\\.\pipe\LOCAL\cc-msg-<id>).
+const isSocketPath = (p) => p.endsWith('.sock') || (process.platform === 'win32' && p.startsWith('\\\\.\\pipe\\'));
+
 export const SENT = 'sent', NOT_LIVE = 'not_live', REFUSED = 'refused', FAILED = 'failed';
 
 // One JSON line on the session's inbox socket. It carries PEER authority: the
@@ -97,7 +100,7 @@ export const SENT = 'sent', NOT_LIVE = 'not_live', REFUSED = 'refused', FAILED =
 // the bytes left this process, NOT that the session accepted them (no reply is read).
 export function postToSession(socketPath, prompt, { timeoutMs = 5000, token = process.env.CLAUDE_CODE_MESSAGING_TOKEN || '' } = {}) {
   if (!prompt || !String(prompt).trim()) return Promise.resolve(REFUSED);
-  if (!socketPath || !isAbsolute(socketPath) || !socketPath.endsWith('.sock') || !existsSync(socketPath)) return Promise.resolve(NOT_LIVE);
+  if (!socketPath || !isAbsolute(socketPath) || !isSocketPath(socketPath) || !existsSync(socketPath)) return Promise.resolve(NOT_LIVE);
   const lines = [];
   if (token) lines.push(JSON.stringify({ type: 'auth', token }));
   lines.push(JSON.stringify({ type: 'user', message: { role: 'user', content: String(prompt).trim() } }));

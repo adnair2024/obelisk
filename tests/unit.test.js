@@ -123,7 +123,8 @@ test('reducer keeps runs and usage for snapshots', () => {
 
 test('sessions: roster parsing, dedupe, dead pids dropped; steering over a unix socket', async () => {
   const root = tmp(); mkdirSync(join(root, 'sessions')); const proj = join(root, 'projects', encodeCwd('/w/my.proj')); mkdirSync(proj, { recursive: true });
-  const sock = join(tmp(), 'a.sock'); const got = [];
+  // Windows has no unix sockets in the filesystem; Node uses named pipes there.
+  const sock = process.platform === 'win32' ? `\\\\.\\pipe\\obelisk-test-${process.pid}-${Date.now()}` : join(tmp(), 'a.sock'); const got = [];
   const srv = net.createServer((c) => c.on('data', (d) => got.push(d.toString()))); await new Promise((r) => srv.listen(sock, r));
   const entry = (pid, extra = {}) => JSON.stringify({ pid, sessionId: 's1', cwd: '/w/my.proj', name: 'n', status: 'busy', updatedAt: pid, messagingSocketPath: sock, ...extra });
   writeFileSync(join(root, 'sessions', '10.json'), entry(10));

@@ -457,29 +457,34 @@ powershell -ExecutionPolicy Bypass -File scripts\obelisk-head.ps1 start
 - It prefers Edge (preinstalled), then Chrome, Brave, Firefox, Zen. Edge/Chrome open as an app window.
 - Install the **native** `claude.exe` (not the npm `.cmd` shim): Node cannot spawn a `.cmd` safely.
   If `claude` is elsewhere, set `OBELISK_CLAUDE_BIN` to the full path.
-- Claude Code sessions in the roster and steering rely on a per-session socket; on Windows that is
-  presumably a named pipe, which the code passes to `net.connect` unchanged.
-- `npm test` on Windows: 6 tests fail for platform reasons (the fake `claude` is a `.js` file, which
-  Windows cannot spawn directly, and the sessions test listens on a Unix socket path). The rest pass.
+- Claude Code sessions in the roster and steering rely on a per-session socket; on Windows Claude Code
+  uses a named pipe (`\\.\pipe\LOCAL\cc-msg-<id>`), which steering accepts and passes to `net.connect`.
+  Steering into a live Windows session has not been tried yet.
+- `npm test` passes on Windows: the `.js` fake `claude` is run through node, and the sessions test uses a
+  named pipe there.
 - Fixed on Windows: `/` returned 404 (path normalisation turned it into `\`); the HUD now loads at the
   printed URL.
-- **Not tested on Windows**: it was written on Linux, the shell scripts and core are tested here, and
-  `obelisk-head.ps1` has never been executed (no PowerShell available). Expect small fixes.
+- Tested on a Windows 10 PC (GTX 1650 Super) on 2026-11-29: all tests, hybrid mode, the step 7 checks below
+  (over the API) and `obelisk-head.ps1` `start`/`install`/`status` in local mode. Head mode was not tried.
 
 ### Windows PC setup checklist (written so Claude Code can run it)
 
 Goal: this PC runs the core, Ollama and the browser, in **hybrid** mode (local model first, Claude only when needed).
 Steps marked **YOU** must be done by the person at the keyboard; do not automate them or ask for secrets in chat.
 
-1. **Prerequisites.** `winget install OpenJS.NodeJS` (must be Node 22.13 or newer: check `node -v`) and
-   `winget install Git.Git`. Ollama is already installed. Open a new terminal afterwards so PATH updates.
+1. **Prerequisites.** `winget install OpenJS.NodeJS` (must be Node 22.13 or newer: check `node -v`),
+   `winget install Git.Git` and, if `ollama --version` fails, `winget install Ollama.Ollama`. Open a new terminal
+   afterwards so PATH updates. If `winget` is not found, it is at `%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe`.
 2. **Ollama.** `setx OLLAMA_CONTEXT_LENGTH 8192`, then **YOU** quit Ollama from the tray and start it again
-   (the setting only applies to a fresh process). Then `ollama pull qwen3:4b` (GTX 1650 Super = 4 GB VRAM;
-   if the tag is missing, pick a 3-4B tool-calling model from the Ollama library and use its name below).
-   Check: `ollama list` shows it and `curl http://127.0.0.1:11434/v1/models` answers.
+   (the setting only applies to a fresh process; start it from the Start menu, because the tray app launched from
+   an automated shell failed to start its server). Then `ollama pull qwen3:1.7b`. On a 4 GB card (GTX 1650 Super)
+   `qwen3:4b` ran 35-45% on the CPU and took minutes per tool call; `qwen3:1.7b` fits on the GPU and placed a
+   card in about 5 s once loaded. Check: `ollama ps` shows `100% GPU` after a request, and
+   `curl http://127.0.0.1:11434/v1/models` answers.
 3. **Claude CLI (needed for escalation and coding runs).** Install the native build:
    `irm https://claude.ai/install.ps1 | iex`. It must resolve to a `.exe`, not an npm `.cmd` shim
    (`Get-Command claude` should show `claude.exe`; otherwise set `OBELISK_CLAUDE_BIN` to its full path).
+   The installer puts it in `%USERPROFILE%\.local\bin` and may not add that folder to PATH; if so, add it to the user PATH.
    **YOU** run `claude` once and log in with your subscription. Confirm with `claude auth status`.
    Make sure no `ANTHROPIC_API_KEY` is meant to be used: the core strips it from children anyway.
 4. **Get the code.** `git clone <repo url>` then `cd obelisk` and `npm test`. All tests should pass
@@ -487,20 +492,21 @@ Steps marked **YOU** must be done by the person at the keyboard; do not automate
 5. **Config.** Create `.env` in the repo root (it is git-ignored). **YOU** choose the token; do not paste it into chat:
    ```
    OBELISK_TOKEN=<long random string>
-   OBELISK_LOCAL_MODEL=qwen3:4b
+   OBELISK_LOCAL_MODEL=qwen3:1.7b
    OBELISK_PROJECTS_ROOT=C:\Users\<you>\code
    ```
    `OBELISK_PROJECTS_ROOT` is the folder whose git repos coding runs may use. Leave `OBELISK_HOST` alone (loopback).
-6. **Run.** `npm run start:hybrid`. The console prints `model: qwen3:4b @ http://127.0.0.1:11434/v1` and a URL with
+6. **Run.** `npm run start:hybrid`. The console prints `model: qwen3:1.7b @ http://127.0.0.1:11434/v1` and a URL with
    `#token=`. Open it in **Edge**.
 7. **Verify** (report each result): the header shows `LOCAL + CLAUDE`; "put a stat card called test with value 5 on
    the board" works (local model, teal orb); `ask claude: say hi` switches the orb to terracotta; say or type
    "turn on auto approve" and a countdown appears in the header, then "turn off auto approve"; the mic works in
-   Edge (ORB tab). Windows-specific problems are likely in `scripts\obelisk-head.ps1` (never executed yet), process
-   spawning, and session steering; fix what is small and describe what you changed.
+   Edge (ORB tab). Without a browser, the chat checks can be run over the API (`POST /api/message`, watch `/events`).
 8. **Optional, start at login.** `powershell -ExecutionPolicy Bypass -File scripts\obelisk-head.ps1 setup`
-   (local mode, provider `hybrid`, URL blank, model `qwen3:4b`), then `... install`. Check with `... status`.
-   `OBELISK_DRY_RUN=1` prints what `install` would do without doing it.
+   (local mode, provider `hybrid`, URL blank, model `qwen3:1.7b`), then `... install`. Check with `... status`.
+   `OBELISK_DRY_RUN=1` prints what `install` would do without doing it. `setup` prompts with `Read-Host`; when no one
+   can answer, write `%APPDATA%\obelisk-head\config.json` with the same keys instead. The script's core uses its own
+   token (DPAPI, in that folder) and data folder, not `.env`, so stop any `npm run start:*` core on the port first.
 
 Do not: use `--dangerously-skip-permissions`, put `OBELISK_HOST=0.0.0.0` anywhere, commit `.env`, or expose the port beyond this PC.
 To reach it from a phone later, use `tailscale serve` (see "HTTPS, install, offline").
@@ -554,6 +560,10 @@ No license has been chosen yet: the repository has no `LICENSE` file and `packag
 - 2026-11-29: `hybrid` provider (local first, Claude on demand), core-handled control phrases with
   scoped, tainted-turn-aware auto-approve, per-model orb colours and an ambient background orb.
   20 tests; headless screenshot checked.
+- 2026-11-29: first run on a Windows PC. Fixes: run the `.js` test fake through node (spawn EFTYPE), accept
+  Windows named pipes for steering, project names from Windows paths, the `obelisk-head.ps1` secret read
+  (trailing newline) and dry-run output (token redacted). Checklist updated (Ollama install, Claude PATH,
+  `qwen3:1.7b` for 4 GB cards).
 - 2026-11-30: live cards (timer, stopwatch, countdown, clock) with core-owned deadlines and alerts;
   several boards with accents, switchable by tap, chat or voice; touch-friendly board (drag, tap targets,
   ARRANGE), foldable sidebars, cleaner stat cards; phone board fix; Windows `/` fix. Checked in headless

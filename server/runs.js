@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { childEnv } from './env.js';
+import { childEnv, binCommand } from './env.js';
 import { RunStatus, TERMINAL, runSummary } from './store.js';
 import { parseLine, normalize, resultMetrics, outcomeTracker, STALLED, NO_CHANGES } from './stream.js';
 
@@ -111,7 +111,7 @@ export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, c
       };
 
       const out = await new Promise((done) => {
-        const child = spawn(claudeBin, args, { cwd: worktree, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = spawn(...binCommand(claudeBin, args), { cwd: worktree, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
         slot.child = child;
         let stderr = '';
         child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d; });

@@ -15,6 +15,12 @@ export function childEnv(base = process.env, extra = {}) {
   return { ...out, ...extra };
 }
 
+// [command, args] for spawning a CLI. A `.js` entry point (the test fake) is run
+// through node: Windows cannot execute a script file directly (spawn EFTYPE).
+export function binCommand(bin, args) {
+  return /\.(c|m)?js$/i.test(bin) ? [process.execPath, [bin, ...args]] : [bin, args];
+}
+
 // Names of key-like variables present in our own environment (for a startup warning).
 export function leftoverKeys(base = process.env) {
   return Object.keys(base).filter((k) => k.toUpperCase().startsWith('ANTHROPIC_') && /KEY|TOKEN|BASE_URL/.test(k));

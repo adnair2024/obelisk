@@ -41,7 +41,7 @@ function Secret-Set($name, $value) {
 }
 function Secret-Get($name) {
   $f = Join-Path $ConfDir "secret-$name"; if (-not (Test-Path $f)) { return '' }
-  $ss = Get-Content $f -Raw | ConvertTo-SecureString
+  $ss = (Get-Content $f -Raw).Trim() | ConvertTo-SecureString  # Set-Content adds a newline the parser rejects
   [System.Net.NetworkCredential]::new('', $ss).Password
 }
 function Local-Token {
@@ -70,7 +70,7 @@ function Open-Browser($url) {
     $a = @("--app=$url", "--user-data-dir=$(Join-Path $ConfDir 'profile')", '--no-first-run', '--no-default-browser-check')
     if ($Cfg.FULLSCREEN -eq 'yes') { $a += '--start-fullscreen' }
   }
-  Run { Start-Process -FilePath $app -ArgumentList $a } "$app $($a -join ' ')"
+  Run { Start-Process -FilePath $app -ArgumentList $a } (("$app $($a -join ' ')") -replace '#token=[^ ]*', '#token=<redacted>')
 }
 
 # ---- local core ----
@@ -167,7 +167,7 @@ function Cmd-Install {
   $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" start"
   $trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
   Run { Register-ScheduledTask -TaskName $TaskName -Action $act -Trigger $trg -Force | Out-Null } "Register-ScheduledTask $TaskName (at logon: start)"
-  Say "Installed. Mode '$($Cfg.MODE)' will start at logon (the core is not restarted if it crashes; re-run start)."
+  if (-not $Dry) { Say "Installed. Mode '$($Cfg.MODE)' will start at logon (the core is not restarted if it crashes; re-run start)." }
 }
 function Cmd-Uninstall { Run { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } "Unregister-ScheduledTask $TaskName"; Say 'Removed start-at-login.' }
 

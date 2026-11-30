@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { childEnv } from '../env.js';
+import { childEnv, binCommand } from '../env.js';
 import { parseLine, toolTarget, resultMetrics } from '../stream.js';
 
 const MCP_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'mcp.js');
@@ -78,7 +78,7 @@ export function createClaudeProvider({ internalUrl, internalToken, dataDir, usag
       '--tools', '', '--strict-mcp-config', '--mcp-config', mcpConfig, '--allowedTools', 'mcp__obelisk',
       '--model', model, '--no-session-persistence', '--append-system-prompt', SYSTEM];
     stderr = '';
-    const p = spawn(claudeBin, args, { cwd, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
+    const p = spawn(...binCommand(claudeBin, args), { cwd, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
     p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
     p.stdin.on('error', () => {});
     createInterface({ input: p.stdout, crlfDelay: Infinity }).on('line', (l) => { const ev = parseLine(l); if (ev) onEvent(ev); });
