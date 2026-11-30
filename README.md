@@ -25,6 +25,8 @@ homelab box, reachable over the tailnet only.
 ```
 npm start          # core; mock agent unless .env sets OBELISK_PROVIDER=claude
 npm run start:claude   # core with the real Claude brain on your login
+npm run start:local    # core with a local model (Ollama etc.); see "Local models"
+npm run start:hybrid   # local model first, Claude only when needed; see "Hybrid brain"
 npm run dev        # same, with --watch
 npm test           # unit + integration tests (use a fake `claude`, spend nothing)
 
@@ -38,7 +40,10 @@ prints a URL with the token in the hash. Set `OBELISK_TOKEN` to keep it stable.
 | `OBELISK_TOKEN` | random per run | required on every `/api` and `/events` request |
 | `OBELISK_HOST` / `OBELISK_PORT` | `127.0.0.1` / `8787` | keep loopback; expose only via the tailnet |
 | `OBELISK_ALLOWED_HOSTS` | none | extra `Host` values accepted, comma-separated (your tailnet name) |
-| `OBELISK_PROVIDER` | `mock` | `mock` or `claude`. `gemini` is not implemented yet |
+| `OBELISK_PROVIDER` | `mock` | `mock`, `claude`, `local` or `hybrid` (or pass `--provider=local`, which works in every shell). `gemini` is not implemented yet |
+| `OBELISK_LOCAL_URL` / `OBELISK_LOCAL_MODEL` | `http://127.0.0.1:11434/v1` / `qwen3:8b` | OpenAI-compatible server and model for the `local` provider |
+| `OBELISK_LOCAL_TOOLS` | hybrid: a 10-tool subset | comma-separated tool names the local model may call |
+| `OBELISK_LOCAL_API_KEY` / `OBELISK_LOCAL_TIMEOUT_MIN` | none / `10` | only if your server wants a key; per-request timeout |
 | `OBELISK_CLAUDE_MODEL` | `haiku` | model for the everyday chat brain |
 | `OBELISK_DATA_DIR` | `./data` | SQLite db, memory files, run worktrees (git-ignored) |
 | `OBELISK_PROJECTS_ROOT` | parent of this repo | runs may start in git repos directly under it |
@@ -74,10 +79,72 @@ implements `handle(text, { emit, requestApproval, voice })`.
   `remove_card`, `memory_list`, `memory_read`, `memory_search`, `memory_remember`, `list_runs`,
   `get_run`, `list_projects`, `start_run` (needs approval; optional `model`), `list_sessions`,
   `steer_session` (needs approval) and `usage`. Model: `OBELISK_CLAUDE_MODEL` (default `haiku`).
+- **`local`** (`server/providers/local.js`): any OpenAI-compatible chat server (Ollama, llama.cpp
+  `llama-server`, LM Studio, vLLM). Same tool registry and the same approval gates as `claude`;
+  streams text, strips `<think>` blocks, keeps a 24-message rolling history. Needs no login and no
+  internet. Coding runs (`start_run`) still use the `claude` CLI, so they need that login even in
+  this mode. See "Local models".
+- **`hybrid`** (`server/providers/hybrid.js`): the local model answers; Claude is used only when
+  needed. See "Hybrid brain".
 - **`gemini`**: not implemented. Setting it exits with an error listing the available providers.
 
 To add a provider: create `server/providers/<name>.js` exporting a factory that returns
 `{ name, handle }`, and register it in the selector in `server/index.js`.
+
+## Local models
+
+Run `ollama serve`, pull a model, then `npm run start:local` (or `OBELISK_PROVIDER=local` in `.env`).
+Point `OBELISK_LOCAL_URL` at another machine (e.g. a PC with a GPU) to use its model; the core warns
+at startup when the server is not this machine, because your messages go there.
+
+The brain needs **reliable tool calling** (14 tools), which is the thing small models are worst at.
+Suggestions, by memory available to the model (GPU VRAM, or RAM for CPU-only, which is slow):
+
+| Memory | Try | Notes |
+|---|---|---|
+| 4-6 GB (e.g. GTX 1650 Super, 4 GB) | `qwen3:4b`, `llama3.2:3b` | chat and simple lookups; expect misfired tool calls, so use `start:hybrid`. 7-8B models spill into system RAM and get slow |
+| 8-12 GB | `qwen3:8b` (default), `llama3.1:8b` | the realistic floor for daily use |
+| 16 GB | `gpt-oss:20b`, `qwen3:14b` | good tool use; best value tier |
+| 24 GB+ | `qwen3:30b-a3b` (MoE, fast for its size), `mistral-small3.2` | noticeably more dependable |
+| 48 GB+ | `llama3.3:70b`, `qwen3:32b` | closest to the `claude` brain |
+
+These come from what I know of the Ollama library, not from testing on your hardware: check
+`ollama list` and the library page for current names, and judge by whether `show_card` and memory
+calls fire correctly. Tips: Ollama's default context window is small and silently truncates, so set
+`OLLAMA_CONTEXT_LENGTH=8192` or more (the tool list alone is about 1.5k tokens); disable "thinking"
+variants for voice (it only costs latency; the provider hides it anyway); keep the model on the
+fastest machine you have, not on a 2012 laptop (use that as a head). A local model makes the
+prompt-injection defence matter more, not less: approvals still gate `start_run` and `steer_session`.
+
+## Hybrid brain, auto-approve and the orb
+
+`npm run start:hybrid` runs the local model first and uses Claude only when needed:
+
+- the local model has a tool `ask_claude` (and a 10-tool subset, so a small model isn't overwhelmed);
+  it is told to use it for careful reasoning, long writing, code, or when it is failing;
+- you can force it: start a message with `ask claude: ...`;
+- if the local server is unreachable the message goes to Claude, with a visible notice in the activity feed;
+- coding runs always use Claude Code (they are separate from the chat brain).
+
+Control phrases, typed or spoken, are handled **by the core before any model sees them**
+(`server/commands.js`); whole message only, so a long message that merely contains the words does nothing:
+
+| Say | Effect |
+|---|---|
+| "turn on auto approve" / "... for 2 hours" | default 1 h, max 8 h; "turn off auto approve" stops it |
+| "use claude" / "use local only" / "back to hybrid" | the brain mode (remembered across restarts) |
+
+The HUD header shows the mode and an AUTO-APPROVE countdown; tap it to stop. There is no model tool for
+any of this, so injected text cannot turn it on.
+
+Auto-approve is deliberately narrow: only `start_run` (a coding run in its own worktree branch; nothing is
+merged or pushed), at most 5 per enabling, expires on its own and on restart, never `steer_session`, and
+**refused for the rest of any turn that has read anything external** (memory, run output, sessions, a run
+list). Each use is logged in the activity feed as `AUTO-APPROVED`. Everything else still waits for a tap.
+
+**Orb.** The orb's colour says who is answering: terracotta = Claude, teal = local model, slate = the
+placeholder brain (`--orb-*` in `tokens.css`). A dimmed copy runs behind every view (not the ORB view
+itself) and follows the same state: idle, listening, thinking, speaking.
 
 ## Memory and token use
 
@@ -197,7 +264,7 @@ its own files in `~/.config/obelisk-head/`.
 
 - `tests/unit.test.js`: environment scrub, stream parsing, SQLite store, Host/Origin gate, memory,
   card validation, event reducer, session roster and steering (against a fake socket).
-- `tests/integration.test.js`: the run executor against throwaway git repos (success, stall,
+- `tests/integration.test.js`: the local provider against a fake OpenAI-style server, the run executor against throwaway git repos (success, stall,
   failure, timeout, cancel, concurrency) and a full server end to end with the Claude provider
   through the MCP bridge, including approvals, persistence across a restart, and the web boundary.
 - `tests/fixtures/fake-claude.js` stands in for the CLI (selected with `OBELISK_CLAUDE_BIN`), so
@@ -237,6 +304,66 @@ browser in `setup`, e.g. `zen-browser` or `flatpak run app.zen_browser.zen`. Not
   `systemd-analyze`-verified unit, browser launch in dry-run). It has not been run on the 2012
   MacBook itself or on macOS.
 
+## Windows
+
+The core is plain Node and runs on Windows (`npm start`, `npm run start:local`; the scripts avoid
+`VAR=x` syntax that cmd and PowerShell reject). `scripts/obelisk-head.ps1` is the Windows twin of
+the head script: `setup`, `start [head|local]`, `stop`, `mode`, `status`, `install` (a scheduled
+task at logon), `uninstall`.
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\obelisk-head.ps1 setup
+powershell -ExecutionPolicy Bypass -File scripts\obelisk-head.ps1 start
+```
+
+- Tokens are stored encrypted with Windows DPAPI (readable only by your Windows user).
+- It prefers Edge (preinstalled), then Chrome, Brave, Firefox, Zen. Edge/Chrome open as an app window.
+- Install the **native** `claude.exe` (not the npm `.cmd` shim): Node cannot spawn a `.cmd` safely.
+  If `claude` is elsewhere, set `OBELISK_CLAUDE_BIN` to the full path.
+- Claude Code sessions in the roster and steering rely on a per-session socket; on Windows that is
+  presumably a named pipe, which the code passes to `net.connect` unchanged.
+- **Not tested on Windows**: it was written on Linux, the shell scripts and core are tested here, and
+  `obelisk-head.ps1` has never been executed (no PowerShell available). Expect small fixes.
+
+### Windows PC setup checklist (written so Claude Code can run it)
+
+Goal: this PC runs the core, Ollama and the browser, in **hybrid** mode (local model first, Claude only when needed).
+Steps marked **YOU** must be done by the person at the keyboard; do not automate them or ask for secrets in chat.
+
+1. **Prerequisites.** `winget install OpenJS.NodeJS` (must be Node 22.13 or newer: check `node -v`) and
+   `winget install Git.Git`. Ollama is already installed. Open a new terminal afterwards so PATH updates.
+2. **Ollama.** `setx OLLAMA_CONTEXT_LENGTH 8192`, then **YOU** quit Ollama from the tray and start it again
+   (the setting only applies to a fresh process). Then `ollama pull qwen3:4b` (GTX 1650 Super = 4 GB VRAM;
+   if the tag is missing, pick a 3-4B tool-calling model from the Ollama library and use its name below).
+   Check: `ollama list` shows it and `curl http://127.0.0.1:11434/v1/models` answers.
+3. **Claude CLI (needed for escalation and coding runs).** Install the native build:
+   `irm https://claude.ai/install.ps1 | iex`. It must resolve to a `.exe`, not an npm `.cmd` shim
+   (`Get-Command claude` should show `claude.exe`; otherwise set `OBELISK_CLAUDE_BIN` to its full path).
+   **YOU** run `claude` once and log in with your subscription. Confirm with `claude auth status`.
+   Make sure no `ANTHROPIC_API_KEY` is meant to be used: the core strips it from children anyway.
+4. **Get the code.** `git clone <repo url>` then `cd obelisk` and `npm test`. All tests should pass
+   (they use a fake `claude` and spend nothing). Report any failure instead of weakening a test.
+5. **Config.** Create `.env` in the repo root (it is git-ignored). **YOU** choose the token; do not paste it into chat:
+   ```
+   OBELISK_TOKEN=<long random string>
+   OBELISK_LOCAL_MODEL=qwen3:4b
+   OBELISK_PROJECTS_ROOT=C:\Users\<you>\code
+   ```
+   `OBELISK_PROJECTS_ROOT` is the folder whose git repos coding runs may use. Leave `OBELISK_HOST` alone (loopback).
+6. **Run.** `npm run start:hybrid`. The console prints `model: qwen3:4b @ http://127.0.0.1:11434/v1` and a URL with
+   `#token=`. Open it in **Edge**.
+7. **Verify** (report each result): the header shows `LOCAL + CLAUDE`; "put a stat card called test with value 5 on
+   the board" works (local model, teal orb); `ask claude: say hi` switches the orb to terracotta; say or type
+   "turn on auto approve" and a countdown appears in the header, then "turn off auto approve"; the mic works in
+   Edge (ORB tab). Windows-specific problems are likely in `scripts\obelisk-head.ps1` (never executed yet), process
+   spawning, and session steering; fix what is small and describe what you changed.
+8. **Optional, start at login.** `powershell -ExecutionPolicy Bypass -File scripts\obelisk-head.ps1 setup`
+   (local mode, provider `hybrid`, URL blank, model `qwen3:4b`), then `... install`. Check with `... status`.
+   `OBELISK_DRY_RUN=1` prints what `install` would do without doing it.
+
+Do not: use `--dangerously-skip-permissions`, put `OBELISK_HOST=0.0.0.0` anywhere, commit `.env`, or expose the port beyond this PC.
+To reach it from a phone later, use `tailscale serve` (see "HTTPS, install, offline").
+
 ## HTTPS, install, offline
 
 Install and the service worker need a secure context (`localhost` or HTTPS). Plain
@@ -248,6 +375,11 @@ in front of the loopback core and add the `*.ts.net` name to `OBELISK_ALLOWED_HO
 Speech recognition is the browser's. In Chromium it streams audio to the browser vendor's
 speech service, and Brave disables it (typing and spoken replies still work). Not needed for
 anything else. Needs a secure context off localhost.
+
+On Windows use **Edge** (Chrome also works): both have working recognition, and Edge adds neural
+"Natural" voices for spoken replies, which the UI picks automatically. Firefox/Zen have no
+recognition; Brave blocks it. If you want mic input that never leaves your machine, the next step is a
+local speech-to-text server (e.g. whisper.cpp) behind the core; that is not built.
 
 ## Known limits
 
@@ -273,3 +405,9 @@ No license has been chosen yet: the repository has no `LICENSE` file and `packag
 - 2026-11-29: persistence (SQLite), Host/Origin gate, runs pipeline, sessions watch/steer,
   memory, usage windows, MCP tool bridge, Claude provider, orb + voice. 15 automated tests;
   checked with a real `claude` smoke test and headless-browser screenshots.
+- 2026-11-29: `local` provider (OpenAI-compatible: Ollama, llama.cpp, LM Studio), Windows host support
+  (`obelisk-head.ps1`, cross-shell npm scripts, case-insensitive env scrub, separator-safe static path
+  check), better voice selection and hints. 18 tests; the PowerShell script is untested.
+- 2026-11-29: `hybrid` provider (local first, Claude on demand), core-handled control phrases with
+  scoped, tainted-turn-aware auto-approve, per-model orb colours and an ambient background orb.
+  20 tests; headless screenshot checked.

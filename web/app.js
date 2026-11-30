@@ -4,6 +4,7 @@
 import { request, auth, getToken, setToken, clearToken, consumeHashToken } from './api.js';
 import * as dash from './dash.js';
 import { createVoice } from './voice.js';
+import { createOrb } from './orb.js';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, text) => {
@@ -28,6 +29,22 @@ const approvalsEl = $('#approvals'), connEl = $('#conn'), focusEl = $('#focus'),
 
 // ---- token (see api.js) ----------------------------------------------
 consumeHashToken();
+
+// ---- control pill: brain mode + auto-approve countdown (tap while auto-approve is on to stop it) ----
+let ctl = null;
+function renderControl() {
+  const pill = $('#mode-pill'); if (!ctl) return;
+  document.documentElement.dataset.brain = ctl.active || '';
+  $('#orb-model').textContent = ctl.model ? `${ctl.active.toUpperCase()} \u00b7 ${ctl.model}` : '';
+  const left = ctl.auto_until - Date.now(), parts = [];
+  if (ctl.hybrid) parts.push({ auto: 'LOCAL + CLAUDE', claude: 'CLAUDE ONLY', local: 'LOCAL ONLY' }[ctl.mode] || 'HYBRID');
+  if (left > 0) parts.push(`AUTO-APPROVE ${Math.ceil(left / 60000)}M \u2715`);
+  pill.hidden = !parts.length; pill.textContent = parts.join(' \u00b7 ');
+  pill.classList.toggle('live', left > 0); pill.classList.toggle('tone-busy', left > 0); pill.classList.toggle('tone-idle', left <= 0);
+  pill.title = left > 0 ? 'Auto-approve is on for coding runs. Tap to turn it off.' : '';
+}
+$('#mode-pill').addEventListener('click', () => { if (ctl && ctl.auto_until > Date.now()) request('POST', '/api/control', { auto_minutes: 0 }).catch(() => {}); });
+setInterval(renderControl, 30000);
 
 // ---- status ----------------------------------------------------------
 let conn = 'connecting', busy = false;
@@ -277,12 +294,14 @@ function handle(ev) {
       for (const card of Object.values(s.cards)) upsertCard(card);
       stick(messagesEl);
       dash.onSnapshot(s);
+      ctl = s.control; renderControl();
       break;
     }
     case 'status': busy = ev.busy; renderStatus(); voice.setBusy(busy); break;
     case 'message.start': addMessage(ev.id, ev.role); if (ev.role === 'assistant') spoken.add(ev.id); stick(messagesEl); break;
     case 'message.delta': appendText(ev.id, ev.text); if (spoken.has(ev.id)) voice.messageDelta(ev.id, ev.text); break;
     case 'message.end': msgBodies.get(ev.id)?.m.classList.remove('streaming'); if (spoken.delete(ev.id)) voice.messageEnd(ev.id); break;
+    case 'control': ctl = ev.control; renderControl(); break;
     case 'activity': upsertActivity(ev); break;
     case 'card': upsertCard(ev.card); break;
     case 'card.remove': removeCard(ev.id); break;
@@ -354,7 +373,7 @@ $('#composer').addEventListener('submit', async (e) => {
 // voice + orb
 const spoken = new Set();
 const voice = createVoice({
-  canvas: $('#orb-canvas'), micButtons: [$('#mic'), $('#orb-mic')], speakToggle: $('#orb-speak'),
+  mirror: createOrb($('#orb-bg'), { fps: 24, size: 0.42 }), canvas: $('#orb-canvas'), micButtons: [$('#mic'), $('#orb-mic')], speakToggle: $('#orb-speak'),
   labelEl: $('#orb-state'), transcriptEl: $('#orb-transcript'), hintEl: $('#orb-hint'), toneEl: $('#orb-panel'),
   send: (text) => sendMessage(text, true).catch((err) => { $('#orb-hint').hidden = false; $('#orb-hint').textContent = `Could not send: ${err.message}`; }),
 });

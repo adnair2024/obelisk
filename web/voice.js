@@ -7,7 +7,7 @@ import { createOrb } from './orb.js';
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const synth = window.speechSynthesis;
 
-export function createVoice({ canvas, micButtons, speakToggle, labelEl, transcriptEl, hintEl, send, toneEl }) {
+export function createVoice({ mirror, canvas, micButtons, speakToggle, labelEl, transcriptEl, hintEl, send, toneEl }) {
   const orb = createOrb(canvas);
   let rec = null, listening = false, speaking = false, thinking = false;
   let ctxAudio = null, analyser = null, stream = null, levelRaf = 0, pulse = 0;
@@ -19,7 +19,7 @@ export function createVoice({ canvas, micButtons, speakToggle, labelEl, transcri
   const supported = !!SR;
   function setState() {
     const s = listening ? 'listening' : speaking ? 'speaking' : thinking ? 'thinking' : 'idle';
-    orb.setState(s);
+    orb.setState(s); mirror?.setState(s);
     const tone = { listening: 'tone-ok', speaking: 'tone-idle', thinking: 'tone-busy', idle: 'tone-idle' }[s];
     toneEl.classList.remove('tone-ok', 'tone-idle', 'tone-busy'); toneEl.classList.add(tone);
     labelEl.textContent = s.toUpperCase();
@@ -27,7 +27,22 @@ export function createVoice({ canvas, micButtons, speakToggle, labelEl, transcri
   }
   speakToggle.textContent = `VOICE REPLIES: ${speakAlways ? 'ON' : 'OFF'}`;
   speakToggle.onclick = () => { speakAlways = !speakAlways; localStorage.setItem('obelisk.speak', speakAlways ? '1' : '0'); speakToggle.textContent = `VOICE REPLIES: ${speakAlways ? 'ON' : 'OFF'}`; if (!speakAlways) stopSpeaking(); };
-  if (!supported) { hintEl.hidden = false; hintEl.textContent = 'Speech recognition is not available in this browser (Brave blocks it; Chrome/Edge need a secure context). Typing still works, and replies can still be spoken.'; micButtons.forEach((b) => { b.disabled = true; }); }
+  if (!supported) {
+    const ua = navigator.userAgent;
+    hintEl.hidden = false;
+    hintEl.textContent = (!window.isSecureContext ? 'Speech recognition needs HTTPS or localhost; this page is neither. ' : /firefox/i.test(ua) ? 'Firefox has no speech recognition; use Edge or Chrome for the mic. ' : 'Speech recognition is not available in this browser; Edge or Chrome work. ') + 'Typing still works, and replies can still be spoken.';
+    micButtons.forEach((b) => { b.disabled = true; });
+  }
+
+  // Best installed voice for the UI language. Edge on Windows ships "Natural" neural voices.
+  let voice = null;
+  function pickVoice() {
+    if (!synth) return;
+    const base = (navigator.language || 'en-US').split('-')[0].toLowerCase();
+    const pool = synth.getVoices().filter((v) => v.lang.toLowerCase().startsWith(base));
+    voice = pool.find((v) => /natural|neural/i.test(v.name)) || pool.find((v) => /google|online/i.test(v.name)) || pool.find((v) => v.default) || pool[0] || null;
+  }
+  synth?.addEventListener?.('voiceschanged', pickVoice); pickVoice();
 
   // --- mic level for the orb ---
   async function openMic() {
@@ -47,8 +62,8 @@ export function createVoice({ canvas, micButtons, speakToggle, labelEl, transcri
         if (analyser) { analyser.getByteTimeDomainData(buf); let s = 0; for (const x of buf) { const d = (x - 128) / 128; s += d * d; } v = Math.min(1, Math.sqrt(s / buf.length) * 5); }
         else v = 0.25 + Math.random() * 0.1;
       } else if (speaking) { pulse *= 0.9; v = 0.25 + pulse * 0.75; }
-      orb.setLevel(v);
-      if (listening || speaking) levelRaf = requestAnimationFrame(tick); else { levelRaf = 0; orb.setLevel(0); }
+      orb.setLevel(v); mirror?.setLevel(v);
+      if (listening || speaking) levelRaf = requestAnimationFrame(tick); else { levelRaf = 0; orb.setLevel(0); mirror?.setLevel(0); }
     };
     if (!levelRaf) levelRaf = requestAnimationFrame(tick);
   }
@@ -64,7 +79,7 @@ export function createVoice({ canvas, micButtons, speakToggle, labelEl, transcri
       for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript; }
       transcriptEl.textContent = (finalText + interim).trim();
     };
-    rec.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') { hintEl.hidden = false; hintEl.textContent = `Speech recognition error: ${e.error}${e.error === 'network' ? ' (this browser cannot reach its speech service)' : ''}`; } };
+    rec.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') { hintEl.hidden = false; hintEl.textContent = `Speech recognition error: ${e.error}${e.error === 'network' ? ' (this browser cannot reach its speech service; Brave blocks it, Edge and Chrome work)' : ''}`; } };
     rec.onend = () => {
       listening = false; closeMic();
       const text = finalText.trim();
@@ -84,6 +99,7 @@ export function createVoice({ canvas, micButtons, speakToggle, labelEl, transcri
   function pump() {
     if (!synth || speaking || !queue.length) return;
     const u = new SpeechSynthesisUtterance(queue.shift());
+    if (voice) { u.voice = voice; u.lang = voice.lang; }
     u.onstart = () => { speaking = true; setState(); levelLoop(); };
     u.onboundary = () => { pulse = 1; };
     const done = () => { speaking = false; if (queue.length) pump(); else setState(); };

@@ -178,3 +178,60 @@ test('server e2e: claude provider -> MCP bridge -> card, approvals, persistence,
     assert.ok(Object.values(snap.runs).some((r) => r.id === rr.id && r.status === 'succeeded')); assert.equal(snap.usage.five_hour.utilization, 0.25);
   } finally { await srv.stop(); }
 });
+
+test('local provider: streams, runs a tool call, strips <think>, keeps history, survives a dead server', async () => {
+  const { createLocalProvider } = await import('../server/providers/local.js');
+  const seen = [];
+  const sse = (res, objs) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); for (const o of objs) res.write(`data: ${JSON.stringify(o)}\n\n`); res.end('data: [DONE]\n\n'); };
+  const server = http.createServer(async (req, res) => {
+    let b = ''; for await (const c of req) b += c; const body = JSON.parse(b); seen.push(body);
+    const last = body.messages.at(-1);
+    if (last.role === 'user') return sse(res, [
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'usage', arguments: '{' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '}' } }] } }] }]);
+    sse(res, [{ choices: [{ delta: { content: '<thi' } }] }, { choices: [{ delta: { content: 'nk>secret</think>All ' } }] }, { choices: [{ delta: { content: 'done.' } }] }]);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}/v1`;
+  const calls = []; const events = [];
+  const tools = { definitions: () => [{ name: 'usage', description: 'u', inputSchema: { type: 'object', properties: {} } }], call: async (n, a) => { calls.push([n, a]); return 'ok-result'; } };
+  const p = createLocalProvider({ tools, baseUrl: base, model: 'm' });
+  await p.handle('hello', { emit: (e) => events.push(e), requestApproval: async () => true });
+  assert.deepEqual(calls, [['usage', {}]]);
+  const said = events.filter((e) => e.type === 'message.delta').map((e) => e.text).join('');
+  assert.equal(said, 'All done.'); assert.ok(!said.includes('secret'));
+  assert.equal(events.filter((e) => e.type === 'activity').at(-1).status, 'done');
+  assert.equal(seen[1].messages.at(-1).role, 'tool'); assert.equal(seen[1].tools[0].function.name, 'usage');
+  await p.handle('again', { emit: () => {}, requestApproval: async () => true });
+  assert.ok(seen.at(-1).messages.filter((m) => m.role === 'user').length >= 2, 'history carries over');
+  server.close();
+  await assert.rejects(p.handle('x', { emit: () => {}, requestApproval: async () => true }), /could not reach the local model server/);
+});
+
+test('hybrid: local first; escalates on ask_claude, on request, and when the server is down (never when local-only)', async () => {
+  const { createHybridProvider } = await import('../server/providers/hybrid.js');
+  const { createLocalProvider } = await import('../server/providers/local.js');
+  const sse = (res, objs) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); for (const o of objs) res.write(`data: ${JSON.stringify(o)}\n\n`); res.end('data: [DONE]\n\n'); };
+  let behaviour = 'answer'; const offered = [];
+  const server = http.createServer(async (req, res) => {
+    let b = ''; for await (const c of req) b += c; offered.push(JSON.parse(b).tools.map((t) => t.function.name));
+    if (behaviour === 'escalate') return sse(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'e1', function: { name: 'ask_claude', arguments: '{"reason":"hard"}' } }] } }] }]);
+    sse(res, [{ choices: [{ delta: { content: 'local answer' } }] }]);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const tools = { definitions: () => [{ name: 'usage', description: 'u', inputSchema: { type: 'object', properties: {} } }, { name: 'steer_session', description: 's', inputSchema: { type: 'object', properties: {} } }], call: async () => 'x' };
+  const local = createLocalProvider({ tools, baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'm', allow: ['usage'] });
+  const asked = []; const claude = { handle: async (t) => { asked.push(t); }, turnContext: () => null };
+  let mode = 'auto'; const brains = []; const h = createHybridProvider({ local, claude, getMode: () => mode, onBrain: (b) => brains.push(b) });
+  const ctx = () => ({ emit: () => {}, requestApproval: async () => true });
+
+  await h.handle('hi', ctx()); assert.deepEqual(asked, []); assert.deepEqual(brains, ['local']);
+  assert.deepEqual(offered.at(-1), ['usage', 'ask_claude'], 'small tool set plus the escalation tool; steer_session withheld');
+  behaviour = 'escalate'; await h.handle('prove p != np', ctx()); assert.deepEqual(asked, ['prove p != np']); assert.deepEqual(brains.slice(-2), ['local', 'claude'], 'orb colour follows the escalation');
+  behaviour = 'answer'; await h.handle('ask claude: plan my week', ctx()); assert.equal(asked.at(-1), 'plan my week');
+  mode = 'local'; behaviour = 'answer'; offered.length = 0; await h.handle('hard thing', ctx());
+  assert.equal(asked.length, 2, 'local-only never calls Claude'); assert.ok(!offered.at(-1).includes('ask_claude'), 'no escalation tool offered');
+  mode = 'claude'; await h.handle('x', ctx()); assert.equal(asked.at(-1), 'x');
+  server.close(); server.closeAllConnections(); mode = 'auto'; await h.handle('down?', ctx()); assert.equal(asked.at(-1), 'down?', 'unreachable local falls back, visibly');
+  mode = 'local'; await assert.rejects(h.handle('down', ctx()), /could not reach/);
+});

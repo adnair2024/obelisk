@@ -14,6 +14,7 @@
 //   run                { run }                        run summary upsert (hint: reconcile via /api/runs)
 //   run.event          { runId, seq, kind, text }     appended line of a run's log
 //   usage              { usage }                      subscription windows { five_hour, seven_day }
+//   control            { control }                    { hybrid, mode: auto|claude|local, auto_until: epoch ms or 0, active: claude|local|mock, model }
 //
 // Card: { id, kind, title, ...kind fields, placeholder? }
 //   kind: stat | bars | article | media | link | loading
@@ -27,7 +28,7 @@
 export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading'];
 
 export function emptyState() {
-  return { busy: false, messages: [], activity: [], cards: {}, approvals: {}, runs: {}, usage: {} };
+  return { busy: false, messages: [], activity: [], cards: {}, approvals: {}, runs: {}, usage: {}, control: { hybrid: false, mode: 'auto', auto_until: 0, active: 'mock', model: '' } };
 }
 
 // Reducer: keeps the state needed to build a snapshot for late joiners.
@@ -75,6 +76,9 @@ export function applyEvent(state, ev) {
     }
     case 'usage':
       state.usage = ev.usage;
+      break;
+    case 'control':
+      state.control = ev.control;
       break;
   }
 }

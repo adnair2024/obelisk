@@ -7,7 +7,9 @@
   "engines": { "node": ">=22.13" },
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
-    "start:claude": "OBELISK_PROVIDER=claude node --env-file-if-exists=.env server/index.js",
+    "start:claude": "node --env-file-if-exists=.env server/index.js --provider=claude",
+    "start:hybrid": "node --env-file-if-exists=.env server/index.js --provider=hybrid",
+    "start:local": "node --env-file-if-exists=.env server/index.js --provider=local",
     "dev": "node --watch --env-file-if-exists=.env server/index.js",
     "test": "node --test tests/"
   }

@@ -13,6 +13,13 @@
   --error: #c4614b;    /* muted red */
 
   --tone: var(--accent);
+
+  /* Orb colour identifies WHO is answering (not state; state is --tone). Set by html[data-brain]. */
+  --orb: var(--accent);
+  --orb-claude: #d4794a;  /* terracotta */
+  --orb-local: #4fa99a;   /* muted teal */
+  --orb-mock: #7a8aa8;    /* slate: placeholder brain */
+  --orb-bg-opacity: 0.6;
   --line-alpha: 34%;
   --glow-alpha: 16%;
 
@@ -39,6 +46,10 @@
   --stagger: 80ms;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
+
+html[data-brain="claude"] { --orb: var(--orb-claude); }
+html[data-brain="local"] { --orb: var(--orb-local); }
+html[data-brain="mock"] { --orb: var(--orb-mock); }
 
 .tone-idle  { --tone: var(--accent); }
 .tone-busy  { --tone: var(--busy); }

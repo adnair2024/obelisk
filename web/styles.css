@@ -12,7 +12,9 @@ body {
 button, input, textarea { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 
-#app { display: flex; flex-direction: column; height: 100dvh; }
+#orb-bg { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; opacity: var(--orb-bg-opacity); }
+body:has(#app[data-view="orb"]) #orb-bg { display: none; } /* the full orb view is showing */
+#app { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100dvh; }
 
 /* header */
 #bar {
@@ -23,7 +25,10 @@ button, input, textarea { font: inherit; color: inherit; }
 .brand { letter-spacing: 0.32em; font-size: 12px; display: flex; align-items: center; gap: 10px; color: var(--tone); }
 .mark { width: 8px; height: 16px; background: var(--tone); clip-path: polygon(50% 0, 100% 22%, 80% 100%, 20% 100%, 0 22%); opacity: .9; }
 #tabs { display: flex; margin-left: 12px; gap: 2px; order: 1; overflow-x: auto; scrollbar-width: none; }
-#usage-pill { order: 2; margin-left: auto; }
+#mode-pill { order: 2; margin-left: auto; background: none; font-family: inherit; cursor: default; }
+#mode-pill::before { background: var(--orb); box-shadow: 0 0 8px var(--orb); }
+#mode-pill.live { cursor: pointer; }
+#usage-pill { order: 2; margin-left: 0; }
 #conn { order: 3; margin-left: 0; }
 .phone-only { display: none; }
 #tabs button { background: none; border: 1px solid transparent; padding: 6px 10px; letter-spacing: var(--tracking); font-size: var(--fs-label); color: var(--ink-dim); cursor: pointer; }

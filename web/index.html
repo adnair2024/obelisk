@@ -13,9 +13,11 @@
   <link rel="stylesheet" href="/dash.css">
 </head>
 <body>
+  <canvas id="orb-bg" aria-hidden="true"></canvas>
   <div id="app" data-view="board">
     <header id="bar">
       <div class="brand"><span class="mark"></span>OBELISK</div>
+      <button id="mode-pill" class="pill small" type="button" hidden></button>
       <div id="usage-pill" class="pill small" hidden></div>
       <div id="conn" class="pill tone-busy" role="status">CONNECTING</div>
       <nav id="tabs" aria-label="Views">
@@ -99,6 +101,7 @@
         <canvas id="orb-canvas"></canvas>
         <div id="orb-hud">
           <div id="orb-state">IDLE</div>
+          <div id="orb-model"></div>
           <div id="orb-transcript"></div>
           <p id="orb-hint" class="empty" hidden></p>
           <div class="orb-actions">

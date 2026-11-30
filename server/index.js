@@ -3,11 +3,14 @@
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { extname, join, normalize, resolve, dirname } from 'node:path';
+import { extname, join, normalize, resolve, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyEvent, emptyState, snapshotOf } from './events.js';
 import { createMockProvider } from './agent.js';
 import { createClaudeProvider } from './providers/claude.js';
+import { createLocalProvider } from './providers/local.js';
+import { createHybridProvider } from './providers/hybrid.js';
+import { parseCommand } from './commands.js';
 import { leftoverKeys } from './env.js';
 import { openStore, runSummary } from './store.js';
 import { createGate, safeEqual } from './security.js';
@@ -23,6 +26,9 @@ const PORT = Number(process.env.OBELISK_PORT || 8787);
 const WEB_DIR = join(ROOT, 'web');
 const dataDir = resolve(process.env.OBELISK_DATA_DIR || join(ROOT, 'data'));
 const projectsRoot = resolve(process.env.OBELISK_PROJECTS_ROOT || join(ROOT, '..'));
+
+// --provider=x works in every shell (inline VAR=x does not on Windows); the env var is the fallback.
+const providerName = process.argv.find((a) => a.startsWith('--provider='))?.slice(11) || process.env.OBELISK_PROVIDER || 'mock';
 
 // --- auth + web boundary ---------------------------------------------------
 let token = process.env.OBELISK_TOKEN, generated = false;
@@ -56,7 +62,27 @@ function emit(ev) {
   const frame = `data: ${JSON.stringify(ev)}\n\n`;
   for (const res of clients) res.write(frame);
 }
+// --- control: brain mode + time-boxed auto-approve. Changed ONLY by the user (typed/spoken phrase or the UI), never by a tool. ---
+const AUTO_CAP = 5;      // auto-approvals per enabling
+const AUTO_ACTIONS = new Set(['run.start']); // never steer_session or anything that sends/pushes/deletes
+let autoUntil = 0, autoUsed = 0, brainMode = store.getKV('brainMode') || 'auto';
+let activeBrain = providerName === 'hybrid' ? (brainMode === 'claude' ? 'claude' : 'local') : providerName; // who is answering: drives the orb colour
+const modelOf = { claude: process.env.OBELISK_CLAUDE_MODEL || 'haiku', local: process.env.OBELISK_LOCAL_MODEL || 'qwen3:8b', mock: 'demo' };
+const control = () => ({ hybrid: providerName === 'hybrid', mode: brainMode, auto_until: autoUntil > Date.now() ? autoUntil : 0, active: activeBrain, model: modelOf[activeBrain] || '' });
+function setActive(b) { if (b !== activeBrain) { activeBrain = b; pushControl(); } }
+function pushControl() { emit({ type: 'control', control: control() }); }
+function setAuto(ms) {
+  autoUntil = ms > 0 ? Date.now() + ms : 0; autoUsed = 0; pushControl();
+  if (ms > 0) setTimeout(pushControl, ms + 250).unref();
+}
+function setBrain(mode) { brainMode = mode; store.setKV('brainMode', mode); activeBrain = mode === 'claude' ? 'claude' : 'local'; pushControl(); }
+
 function requestApproval({ action, detail }) {
+  if (AUTO_ACTIONS.has(action) && Date.now() < autoUntil && !turnTaint.tainted && autoUsed < AUTO_CAP) {
+    autoUsed++;
+    emit({ type: 'activity', id: randomUUID(), text: `AUTO-APPROVED (${autoUsed}/${AUTO_CAP}): ${detail.slice(0, 160)}`, status: 'done' });
+    return Promise.resolve(true);
+  }
   const id = randomUUID();
   return new Promise((done) => { pending.set(id, done); emit({ type: 'approval.request', id, action, detail }); });
 }
@@ -74,16 +100,38 @@ const runs = createRunExecutor({
   timeoutMs: Number(process.env.OBELISK_RUN_TIMEOUT_MIN || 30) * 60_000,
   tools: process.env.OBELISK_RUN_TOOLS ? process.env.OBELISK_RUN_TOOLS.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
 });
-const tools = createTools({ memory, runs, store, usage, emit });
+const rawTools = createTools({ memory, runs, store, usage, emit });
+
+// --- taint: has this turn read anything an outsider could have written? ------------------
+// Auto-approve is refused for the rest of a turn once it has. Only tools that return nothing
+// external (or only our own data) leave a turn clean.
+const CLEAN_TOOLS = new Set(['show_card', 'remove_card', 'usage', 'list_projects', 'memory_remember', 'ask_claude']);
+let turnTaint = { tainted: false };
+const tools = {
+  definitions: () => rawTools.definitions(),
+  async call(name, args, ctx) { const r = await rawTools.call(name, args, ctx); if (!CLEAN_TOOLS.has(name)) turnTaint.tainted = true; return r; },
+};
 
 // --- provider --------------------------------------------------------------
 const providers = {
   mock: () => createMockProvider(),
   claude: () => createClaudeProvider({ internalUrl: `http://127.0.0.1:${PORT}`, internalToken, dataDir, usage }),
+  local: () => makeLocal(),
+  hybrid: () => createHybridProvider({ local: makeLocal(HYBRID_TOOLS), claude: providers.claude(), getMode: () => brainMode, onBrain: setActive }),
 };
-const providerName = process.env.OBELISK_PROVIDER || 'mock';
+// A small model does better with fewer tools; the rest is reached by escalating to Claude.
+const HYBRID_TOOLS = ['show_card', 'remove_card', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
+function makeLocal(defaultAllow) {
+  const env = process.env.OBELISK_LOCAL_TOOLS;
+  return createLocalProvider({
+    tools, baseUrl: process.env.OBELISK_LOCAL_URL || undefined, model: process.env.OBELISK_LOCAL_MODEL || undefined,
+    apiKey: process.env.OBELISK_LOCAL_API_KEY || '', timeoutMs: Number(process.env.OBELISK_LOCAL_TIMEOUT_MIN || 10) * 60_000,
+    allow: env ? env.split(',').map((x) => x.trim()).filter(Boolean) : defaultAllow,
+  });
+}
 if (!providers[providerName]) { console.error(`Unknown or not-yet-implemented OBELISK_PROVIDER "${providerName}". Available: ${Object.keys(providers).join(', ')}`); process.exit(1); }
 const provider = providers[providerName]();
+state.control = control();
 
 let queue = Promise.resolve();
 function runTurn(text, { voice = false } = {}) {
@@ -93,13 +141,22 @@ function runTurn(text, { voice = false } = {}) {
   emit({ type: 'message.end', id });
   queue = queue.then(async () => {
     emit({ type: 'status', busy: true });
+    turnTaint = { tainted: false };
+    const cmd = parseCommand(text);
+    if (cmd) { // handled by the core itself; no model sees it
+      const say = (t) => { const mid = randomUUID(); emit({ type: 'message.start', id: mid, role: 'assistant' }); emit({ type: 'message.delta', id: mid, text: t }); emit({ type: 'message.end', id: mid }); };
+      if (cmd.type === 'auto') { setAuto(cmd.ms); say(cmd.ms ? `Auto-approve is on for ${Math.round(cmd.ms / 60_000)} minutes: only coding runs, only when this conversation has read nothing external, at most ${AUTO_CAP}. Say "turn off auto approve" to stop.` : 'Auto-approve is off.'); }
+      else if (provider.name !== 'hybrid') say('That needs the hybrid brain (npm run start:hybrid).');
+      else { setBrain(cmd.mode); say({ auto: 'Local first, Claude when needed.', claude: 'Everything goes to Claude now.', local: 'Local only: I will not use Claude.' }[cmd.mode]); }
+      emit({ type: 'status', busy: false }); return;
+    }
     try { await provider.handle(text, { emit, requestApproval, voice }); }
     catch (err) { emit({ type: 'activity', id: randomUUID(), text: `Agent error: ${err.message}`, status: 'error' }); }
     emit({ type: 'status', busy: false });
   });
 }
 
-const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit });
+const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control });
 
 // --- http ------------------------------------------------------------------
 function json(res, code, body) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); }
@@ -109,7 +166,7 @@ async function serveStatic(req, res) {
   let path;
   try { path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)); } catch { return json(res, 400, { error: 'bad path' }); }
   const file = join(WEB_DIR, path === '/' ? 'index.html' : path);
-  if (!file.startsWith(WEB_DIR)) return json(res, 403, { error: 'forbidden' });
+  if (file !== WEB_DIR && !file.startsWith(WEB_DIR + sep)) return json(res, 403, { error: 'forbidden' });
   try {
     const data = await readFile(file);
     res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
@@ -164,6 +221,11 @@ server.listen(PORT, HOST, () => {
   console.log(`Obelisk core [${provider.name}] listening on http://${HOST}:${PORT}/#token=${token}`);
   console.log(`data: ${dataDir}   projects: ${projectsRoot}`);
   if (generated) console.log('OBELISK_TOKEN not set: generated a temporary token for this run.');
+  if (provider.detail) console.log(`model: ${provider.detail}`);
+  if (providerName === 'local') {
+    const h = new URL(process.env.OBELISK_LOCAL_URL || 'http://127.0.0.1').hostname;
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(h)) console.warn(`NOTE: your messages go to ${h}, which is not this machine.`);
+  }
   if (staleRuns) console.log(`marked ${staleRuns} interrupted run(s) as failed.`);
   if (HOST !== '127.0.0.1') console.warn(`WARNING: bound to ${HOST}. Expose only via the tailnet; set OBELISK_ALLOWED_HOSTS.`);
   const keys = leftoverKeys();

@@ -1,9 +1,9 @@
-// The orb: a particle sphere on a plain 2D canvas (no dependencies). States change
-// colour (via --tone), spin and how hard it pulses. setLevel(0..1) drives it from
+// The orb: a particle sphere on a plain 2D canvas (no dependencies). Colour is the
+// answering model's (--orb); states change spin and how hard it pulses. setLevel(0..1) drives it from
 // the microphone (listening) or a speech envelope (speaking).
 const N = 460;
 
-export function createOrb(canvas) {
+export function createOrb(canvas, { fps = 0, size = 0.34 } = {}) {
   const ctx = canvas.getContext('2d');
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   // Fibonacci sphere + each point's 3 nearest neighbours, computed once.
@@ -19,7 +19,7 @@ export function createOrb(canvas) {
   const phase = pts.map(() => Math.random() * 6.28);
   const proj = new Float32Array(N * 3);
 
-  let state = 'idle', level = 0, smooth = 0, spin = 0, t = 0, raf = 0, color = '#c9973f', frame = 0, w = 0, h = 0, visible = true;
+  let lastBrain, state = 'idle', level = 0, smooth = 0, spin = 0, t = 0, raf = 0, color = '#c9973f', frame = 0, w = 0, h = 0, visible = true;
   const P = {
     idle:      { spin: 0.12, pulse: 0.03, jitter: 0.01, alpha: 0.80, lines: 0.20 },
     listening: { spin: 0.20, pulse: 0.20, jitter: 0.02, alpha: 0.85, lines: 0.16 },
@@ -38,15 +38,18 @@ export function createOrb(canvas) {
   function draw(now) {
     raf = 0;
     if (!visible || document.hidden) return;
+    if (fps && now - (draw.shown || 0) < 1000 / fps - 2) { raf = requestAnimationFrame(draw); return; } // ambient orbs run slower
+    draw.shown = now;
     const dt = Math.min(0.05, (now - (draw.last || now)) / 1000); draw.last = now;
     t += dt;
     const p = P[state] || P.idle;
     smooth += (level - smooth) * Math.min(1, dt * 14);
     spin += dt * p.spin * (reduce ? 0.2 : 1);
-    if ((frame++ & 15) === 0) color = getComputedStyle(canvas).getPropertyValue('--tone').trim() || color;
+    const brain = document.documentElement.dataset.brain;
+    if (brain !== lastBrain || (frame++ & 15) === 0) { lastBrain = brain; color = getComputedStyle(canvas).getPropertyValue('--orb').trim() || getComputedStyle(canvas).getPropertyValue('--tone').trim() || color; }
 
     ctx.clearRect(0, 0, w, h);
-    const R = Math.min(w, h) * 0.34, cx = w / 2, cy = h / 2;
+    const R = Math.min(w, h) * size, cx = w / 2, cy = h / 2;
     const breathe = 1 + Math.sin(t * 1.2) * p.pulse * 0.3 + smooth * p.pulse * 2.2;
     const cs = Math.cos(spin), sn = Math.sin(spin), tilt = 0.35, ct = Math.cos(tilt), st = Math.sin(tilt);
     for (let i = 0; i < N; i++) {

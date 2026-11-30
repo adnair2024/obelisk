@@ -11,7 +11,7 @@ export async function readJson(req) {
   try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit }) {
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control }) {
   // [method, regex, handler(ctx) -> { code?, body }]
   const routes = [
     ['POST', /^\/api\/message$/, async ({ body }) => {
@@ -45,6 +45,13 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
     ['DELETE', /^\/api\/memory\/([^/]+)$/, async ({ m }) => { memory.remove(decodeURIComponent(m[1])); return { body: { ok: true } }; }],
 
     ['DELETE', /^\/api\/cards\/([\w.-]{1,64})$/, async ({ m }) => { emit({ type: 'card.remove', id: m[1] }); return { body: { ok: true } }; }],
+
+    // A tap in the UI is the user acting (same authority as typing the phrase). Models have no tool for this.
+    ['POST', /^\/api\/control$/, async ({ body }) => {
+      if (body.auto_minutes != null) { const n = Number(body.auto_minutes); if (!(n >= 0 && n <= 480)) throw Object.assign(new Error('auto_minutes 0..480'), { code: 400 }); setAuto(n * 60_000); }
+      if (body.mode != null) { if (!['auto', 'claude', 'local'].includes(body.mode)) throw Object.assign(new Error('bad mode'), { code: 400 }); setBrain(body.mode); }
+      return { body: { control: control() } };
+    }],
 
     ['GET', /^\/api\/usage$/, async () => ({ body: { usage: usage.get() } })],
   ];

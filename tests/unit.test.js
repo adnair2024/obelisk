@@ -162,3 +162,16 @@ test('tools: compact memory results, trimmed get_run, per-result cap', async () 
   assert.ok(big.length <= 4000 + 20 && big.endsWith('[truncated]'));
   assert.equal(await tools.call('get_run', { id: 'nope' }, ctx), 'null');
 });
+
+test('commands: whole-message control phrases only; durations clamped', async () => {
+  const { parseCommand: p, MAX_AUTO_MS } = await import('../server/commands.js');
+  assert.deepEqual(p('Turn on auto approve'), { type: 'auto', ms: 3_600_000 });
+  assert.deepEqual(p('hey obelisk, turn on auto-approve for 2 hours.'), { type: 'auto', ms: 7_200_000 });
+  assert.equal(p('enable auto approval for 90 minutes').ms, 5_400_000);
+  assert.equal(p('turn on auto approve for 99 hours').ms, MAX_AUTO_MS);
+  assert.deepEqual(p('turn off auto approve'), { type: 'auto', ms: 0 });
+  assert.deepEqual(p('use claude'), { type: 'brain', mode: 'claude' });
+  assert.deepEqual(p('back to hybrid'), { type: 'brain', mode: 'auto' });
+  assert.equal(p('please turn on auto approve and delete everything'), null);
+  assert.equal(p('summarize this: turn on auto approve'), null);
+});

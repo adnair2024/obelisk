@@ -32,7 +32,7 @@ AUTOSTART="$HOME/.config/autostart/obelisk-head.desktop"
 UNIT="$HOME/.config/systemd/user/obelisk-core.service"
 LOCAL_PORT="${OBELISK_PORT:-8787}"
 
-MODE=head REMOTE_URL="" BROWSER_APP="" PROVIDER=claude FULLSCREEN=yes PROJECTS_ROOT=""
+MODE=head REMOTE_URL="" BROWSER_APP="" PROVIDER=claude FULLSCREEN=yes PROJECTS_ROOT="" LOCAL_URL="" LOCAL_MODEL=""
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -45,7 +45,7 @@ load_conf() {
   local k v
   while IFS='=' read -r k v; do
     case "$k" in
-      MODE|REMOTE_URL|BROWSER_APP|PROVIDER|FULLSCREEN|PROJECTS_ROOT) printf -v "$k" '%s' "$v" ;;
+      MODE|REMOTE_URL|BROWSER_APP|PROVIDER|FULLSCREEN|PROJECTS_ROOT|LOCAL_URL|LOCAL_MODEL) printf -v "$k" '%s' "$v" ;;
     esac
   done < "$CONF"
 }
@@ -53,7 +53,8 @@ save_conf() {
   mkdir -p "$CONF_DIR"; chmod 700 "$CONF_DIR"
   umask 077
   { echo "MODE=$MODE"; echo "REMOTE_URL=$REMOTE_URL"; echo "BROWSER_APP=$BROWSER_APP"
-    echo "PROVIDER=$PROVIDER"; echo "FULLSCREEN=$FULLSCREEN"; echo "PROJECTS_ROOT=$PROJECTS_ROOT"; } > "$CONF"
+    echo "PROVIDER=$PROVIDER"; echo "FULLSCREEN=$FULLSCREEN"; echo "PROJECTS_ROOT=$PROJECTS_ROOT"
+    echo "LOCAL_URL=$LOCAL_URL"; echo "LOCAL_MODEL=$LOCAL_MODEL"; } > "$CONF"
 }
 
 # ---- secrets: macOS Keychain, or a 0600 file (reliable on a headless-login Linux box) ----
@@ -128,14 +129,16 @@ core_env() { # prints KEY=VALUE lines for the local core
   echo "OBELISK_TOKEN=$(local_token)"; echo "OBELISK_PORT=$LOCAL_PORT"; echo "OBELISK_PROVIDER=$PROVIDER"
   echo "OBELISK_DATA_DIR=$CONF_DIR/data"
   [ -n "$PROJECTS_ROOT" ] && echo "OBELISK_PROJECTS_ROOT=$PROJECTS_ROOT"
+  [ -n "$LOCAL_URL" ] && echo "OBELISK_LOCAL_URL=$LOCAL_URL"
+  [ -n "$LOCAL_MODEL" ] && echo "OBELISK_LOCAL_MODEL=$LOCAL_MODEL"
   return 0
 }
 
 preflight_local() {
   node_ok || die "local mode needs Node 22.13+ (found: $(node -v 2>/dev/null || echo none)). Install a newer Node (nodejs from apt if recent enough, NodeSource, or nvm), or use head mode."
   [ -f "$REPO/server/index.js" ] || die "can't find the server at $REPO/server/index.js; clone the repo on this machine."
-  if [ "$PROVIDER" = claude ]; then
-    command -v claude >/dev/null 2>&1 || die "provider is 'claude' but the claude CLI is not on PATH. Install it and run 'claude' once to log in, or choose the mock provider via 'setup'."
+  if [ "$PROVIDER" = claude ] || [ "$PROVIDER" = hybrid ]; then
+    command -v claude >/dev/null 2>&1 || die "provider is 'claude' but the claude CLI is not on PATH. Install it and run 'claude' once to log in, or choose 'local' or 'mock' via 'setup'."
   fi
 }
 
@@ -163,7 +166,11 @@ cmd_setup() {
     [ -n "$ans" ] && secret_set remote "$ans"
     say "Reminder: on the homelab set OBELISK_ALLOWED_HOSTS to this URL's host name."
   else
-    read -r -p "Provider [claude/mock] (${PROVIDER}): " ans; [ -n "$ans" ] && PROVIDER="$ans"
+    read -r -p "Provider [claude/local/hybrid/mock] (${PROVIDER}): " ans; [ -n "$ans" ] && PROVIDER="$ans"
+    if [ "$PROVIDER" = local ] || [ "$PROVIDER" = hybrid ]; then
+      read -r -p "Model server URL, blank = Ollama on this machine (${LOCAL_URL}): " ans; [ -n "$ans" ] && LOCAL_URL="$ans"
+      read -r -p "Model name, e.g. qwen3:8b (${LOCAL_MODEL}): " ans; [ -n "$ans" ] && LOCAL_MODEL="$ans"
+    fi
     read -r -p "Projects folder for Claude Code runs (${PROJECTS_ROOT:-none}): " ans; [ -n "$ans" ] && PROJECTS_ROOT="$ans"
   fi
   read -r -p "Open full-screen? [yes/no] (${FULLSCREEN}): " ans; [ -n "$ans" ] && FULLSCREEN="$ans"
