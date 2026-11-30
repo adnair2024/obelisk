@@ -19,6 +19,7 @@ export function createOrb(canvas, { fps = 0, size = 0.34 } = {}) {
   const phase = pts.map(() => Math.random() * 6.28);
   const proj = new Float32Array(N * 3);
 
+  let yaw = 0, yawTarget = 0; // view angle: turns with a ring board
   let lastBrain, state = 'idle', level = 0, smooth = 0, spin = 0, t = 0, raf = 0, color = '#c9973f', frame = 0, w = 0, h = 0, visible = true;
   const P = {
     idle:      { spin: 0.12, pulse: 0.03, jitter: 0.01, alpha: 0.80, lines: 0.20 },
@@ -45,13 +46,14 @@ export function createOrb(canvas, { fps = 0, size = 0.34 } = {}) {
     const p = P[state] || P.idle;
     smooth += (level - smooth) * Math.min(1, dt * 14);
     spin += dt * p.spin * (reduce ? 0.2 : 1);
+    yaw += (yawTarget - yaw) * Math.min(1, dt * 12);
     const brain = document.documentElement.dataset.brain;
     if (brain !== lastBrain || (frame++ & 15) === 0) { lastBrain = brain; color = getComputedStyle(canvas).getPropertyValue('--orb').trim() || getComputedStyle(canvas).getPropertyValue('--tone').trim() || color; }
 
     ctx.clearRect(0, 0, w, h);
     const R = Math.min(w, h) * size, cx = w / 2, cy = h / 2;
     const breathe = 1 + Math.sin(t * 1.2) * p.pulse * 0.3 + smooth * p.pulse * 2.2;
-    const cs = Math.cos(spin), sn = Math.sin(spin), tilt = 0.35, ct = Math.cos(tilt), st = Math.sin(tilt);
+    const cs = Math.cos(spin + yaw), sn = Math.sin(spin + yaw), tilt = 0.35, ct = Math.cos(tilt), st = Math.sin(tilt);
     for (let i = 0; i < N; i++) {
       const [x0, y0, z0] = pts[i];
       const k = 1 + Math.sin(t * 2 + phase[i]) * p.jitter + smooth * 0.18 * Math.sin(t * 9 + phase[i] * 3);
@@ -82,6 +84,7 @@ export function createOrb(canvas, { fps = 0, size = 0.34 } = {}) {
   return {
     setState(s) { state = P[s] ? s : 'idle'; },
     setLevel(v) { level = Math.max(0, Math.min(1, v)); },
+    setYaw(v) { yawTarget = Number(v) || 0; },
     destroy() { cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); },
   };
 }

@@ -11,7 +11,7 @@ export async function readJson(req) {
   try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control }) {
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research }) {
   // [method, regex, handler(ctx) -> { code?, body }]
   const routes = [
     ['POST', /^\/api\/message$/, async ({ body }) => {
@@ -44,7 +44,19 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
     ['PUT', /^\/api\/memory\/([^/]+)$/, async ({ m, body }) => { memory.write(decodeURIComponent(m[1]), body.content ?? ''); return { body: { ok: true } }; }],
     ['DELETE', /^\/api\/memory\/([^/]+)$/, async ({ m }) => { memory.remove(decodeURIComponent(m[1])); return { body: { ok: true } }; }],
 
-    ['DELETE', /^\/api\/cards\/([\w.-]{1,64})$/, async ({ m }) => { emit({ type: 'card.remove', id: m[1] }); return { body: { ok: true } }; }],
+    ['DELETE', /^\/api\/cards\/([\w.-]{1,64})$/, async ({ m }) => { research?.cancelCard(m[1]); emit({ type: 'card.remove', id: m[1] }); return { body: { ok: true } }; }],
+    ['POST', /^\/api\/research$/, async ({ body }) => ({ code: 202, body: research.start({ topic: body.topic, depth: body.depth || 'standard', board: body.board }) })],
+    ['POST', /^\/api\/videos$/, async ({ body }) => ({ body: await research.videos({ query: body.query, count: body.count, board: body.board }) })],
+    // Buttons and edits on live cards (pause, +1m, lap, check an item, +1...). The brain does the same through card_control.
+    ['POST', /^\/api\/cards\/([\w.-]{1,64})\/action$/, async ({ m, body }) => ({ body: { card: live.act(m[1], String(body.action ?? ''), { seconds: body.seconds, text: body.text, item: body.item, value: body.value }) } })],
+
+    ['POST', /^\/api\/cards\/([\w.-]{1,64})\/move$/, async ({ m, body }) => ({ body: { board: boards.moveCard(m[1], body.board) } })],
+
+    // Boards: create, rename/recolour, delete, put on screen.
+    ['POST', /^\/api\/boards$/, async ({ body }) => ({ code: 201, body: { board: boards.create({ name: body.name, accent: body.accent, mode: body.mode || 'ring' }) } })],
+    ['PUT', /^\/api\/boards\/([\w-]{1,40})$/, async ({ m, body }) => ({ body: { board: boards.update(m[1], { name: body.name, accent: body.accent, mode: body.mode }) } })],
+    ['DELETE', /^\/api\/boards\/([\w-]{1,40})$/, async ({ m }) => ({ body: { removed: boards.remove(m[1]).id } })],
+    ['POST', /^\/api\/boards\/([\w-]{1,40})\/activate$/, async ({ m }) => ({ body: { board: boards.switchTo(m[1]) } })],
 
     // A tap in the UI is the user acting (same authority as typing the phrase). Models have no tool for this.
     ['POST', /^\/api\/control$/, async ({ body }) => {

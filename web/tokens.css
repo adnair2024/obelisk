@@ -27,6 +27,8 @@
   --fs-label: 10px;
   --fs-body: 13px;
   --fs-stat: 40px;
+  --fs-dial: 30px;     /* live card readout (timer, stopwatch) */
+  --dial-w: 150px;
   --tracking: 0.14em;
 
   --card-w: 248px;
@@ -35,6 +37,7 @@
   --radius: 2px;
   --col-chat: 340px;
   --col-act: 270px;
+  --rail: 34px;        /* a folded sidebar */
   --perspective: 1400px;
   --tilt-x: 2.2deg;
   --tilt-y: 2.6deg;
@@ -57,5 +60,5 @@ html[data-brain="mock"] { --orb: var(--orb-mock); }
 .tone-error { --tone: var(--error); }
 
 @media (max-width: 760px) {
-  :root { --card-w: 164px; --fs-stat: 30px; --pad: 10px; --tilt-x: 1.4deg; --tilt-y: 1.6deg; }
+  :root { --card-w: 164px; --fs-stat: 30px; --fs-dial: 22px; --dial-w: 132px; --pad: 10px; --tilt-x: 1.4deg; --tilt-y: 1.6deg; }
 }

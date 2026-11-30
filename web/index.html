@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#05070c">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; connect-src 'self'; frame-src https://www.youtube-nocookie.com; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>Obelisk</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -36,7 +36,7 @@
 
     <main>
       <section id="chat-panel" class="panel">
-        <h2 class="panel-label">// COMMS</h2>
+        <h2 class="panel-label"><button type="button" class="fold" data-fold="chat" aria-expanded="true" aria-label="Collapse comms"><span class="fold-name">// COMMS</span><span class="fold-icon" aria-hidden="true"></span></button></h2>
         <div id="messages"></div>
       </section>
 
@@ -47,9 +47,39 @@
       </form>
 
       <section id="board-panel" class="panel center">
-        <h2 class="panel-label">// BOARD</h2>
+        <div class="panel-label board-head">
+          <nav id="board-tabs" aria-label="Boards"></nav>
+          <button type="button" id="board-add" class="board-tab add" aria-label="New board" title="New board">+</button>
+          <button type="button" id="research-open" class="btn small" title="Research a topic or find videos">RESEARCH</button>
+          <button type="button" id="arrange" class="btn small" hidden>ARRANGE</button>
+        </div>
+        <form id="research-menu" class="board-menu research-menu" hidden autocomplete="off">
+          <div class="bm-head">RESEARCH</div>
+          <div class="seg" data-key="mode"><button type="button" data-value="web">WEB RESEARCH</button><button type="button" data-value="videos">VIDEOS ONLY</button></div>
+          <input id="rm-topic" maxlength="200" aria-label="Topic" enterkeyhint="go">
+          <div id="rm-depth"><div class="bm-head">DEPTH</div>
+            <div class="seg" data-key="depth"><button type="button" data-value="quick">QUICK</button><button type="button" data-value="standard">STANDARD</button><button type="button" data-value="deep">DEEP</button></div></div>
+          <div class="bm-head">PUT RESULTS ON</div>
+          <div class="seg" data-key="target"><button type="button" data-value="current" id="rm-board">THIS BOARD</button><button type="button" data-value="new">A NEW BOARD</button></div>
+          <p id="rm-error" class="empty err" hidden></p>
+          <div class="bm-actions"><button type="button" id="rm-cancel" class="btn small">CANCEL</button><button type="submit" id="rm-go" class="btn small">START RESEARCH</button></div>
+        </form>
+        <form id="board-menu" class="board-menu" hidden autocomplete="off">
+          <div class="bm-head" id="bm-title">NEW BOARD</div>
+          <input id="bm-name" maxlength="32" placeholder="Board name" aria-label="Board name" enterkeyhint="done">
+          <div class="bm-head">ACCENT</div>
+          <div id="bm-swatches" role="radiogroup" aria-label="Accent colour"></div>
+          <div class="bm-head">LAYOUT</div>
+          <div class="seg" id="bm-mode"><button type="button" data-value="ring">3D RING</button><button type="button" data-value="flat">FLAT</button></div>
+          <p id="bm-error" class="empty err" hidden></p>
+          <div class="bm-actions">
+            <button type="button" id="bm-delete" class="btn small deny">DELETE</button>
+            <button type="button" id="bm-cancel" class="btn small">CANCEL</button>
+            <button type="submit" id="bm-save" class="btn small">CREATE</button>
+          </div>
+        </form>
         <div id="board"></div>
-        <p id="board-empty">NO CARDS YET. ASK SOMETHING.</p>
+        <p id="board-empty">NO CARDS ON THIS BOARD. ASK SOMETHING.</p>
       </section>
 
       <section id="runs-panel" class="panel center">
@@ -112,13 +142,13 @@
       </section>
 
       <aside id="activity-panel" class="panel">
-        <h2 class="panel-label">// ACTIVITY</h2>
+        <h2 class="panel-label"><button type="button" class="fold" data-fold="act" aria-expanded="true" aria-label="Collapse activity"><span class="fold-icon" aria-hidden="true"></span><span class="fold-name">// ACTIVITY</span></button></h2>
         <ul id="activity"></ul>
       </aside>
     </main>
   </div>
 
-  <div id="focus" hidden><div id="focus-stage"></div></div>
+  <div id="focus" hidden><button type="button" id="focus-close" class="btn" aria-label="Close">CLOSE ×</button><div id="focus-stage"></div></div>
 
   <form id="gate" hidden>
     <label for="gate-token">ACCESS TOKEN</label>

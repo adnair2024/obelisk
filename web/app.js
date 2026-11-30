@@ -5,6 +5,8 @@ import { request, auth, getToken, setToken, clearToken, consumeHashToken } from 
 import * as dash from './dash.js';
 import { createVoice } from './voice.js';
 import { createOrb } from './orb.js';
+import { LIVE_KINDS, renderLive, isRinging, chime } from './live.js';
+import { renderChart } from './chart.js';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, text) => {
@@ -23,6 +25,10 @@ const safeUrl = (u) => {
 const hash = (s) => { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
 const rng = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const extLink = (href, cls, text) => { const a = el('a', cls, text); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
+// "SOURCE · example.com" under a card whose content came from the web
+function sourceLink(u) { const href = u ? safeUrl(u) : null; return href ? extLink(href, 'src-link', `SOURCE \u00b7 ${hostOf(href)} \u2197`) : null; }
 
 const app = $('#app'), board = $('#board'), messagesEl = $('#messages'), activityEl = $('#activity');
 const approvalsEl = $('#approvals'), connEl = $('#conn'), focusEl = $('#focus'), stage = $('#focus-stage');
@@ -60,6 +66,32 @@ function renderStatus() {
 }
 const setConn = (c) => { conn = c; renderStatus(); };
 
+const bgOrb = createOrb($('#orb-bg'), { fps: 30, size: 0.42 }); // the dimmed orb behind every view; turns with a ring board
+
+// ---- folding sidebars (desktop/tablet; phones use tabs) ----------------
+const LAYOUT_KEY = 'obelisk.layout';
+let layout = null;
+try { layout = JSON.parse(localStorage.getItem(LAYOUT_KEY)); } catch { /* ignore */ }
+if (!layout || typeof layout !== 'object') layout = { chat: 'open', act: innerWidth < 1200 ? 'closed' : 'open' }; // tablets start with the activity log folded
+const NAMES = { chat: 'comms', act: 'activity' };
+function applyLayout() {
+  app.dataset.chat = layout.chat; app.dataset.act = layout.act;
+  for (const b of document.querySelectorAll('.fold')) {
+    const open = layout[b.dataset.fold] !== 'closed';
+    b.setAttribute('aria-expanded', String(open));
+    b.setAttribute('aria-label', `${open ? 'Collapse' : 'Expand'} ${NAMES[b.dataset.fold]}`);
+    if (open) delete b.closest('.panel').dataset.unread;
+  }
+}
+document.querySelectorAll('.fold').forEach((b) => b.addEventListener('click', () => {
+  const k = b.dataset.fold;
+  layout[k] = layout[k] === 'closed' ? 'open' : 'closed';
+  localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  applyLayout();
+}));
+applyLayout();
+const markUnread = (key, panel) => { if (layout[key] === 'closed' && !matchMedia('(max-width: 760px)').matches) panel.dataset.unread = ''; };
+
 // ---- messages / activity / approvals ---------------------------------
 const msgBodies = new Map();
 function addMessage(id, role) {
@@ -68,6 +100,7 @@ function addMessage(id, role) {
   m.append(el('span', 'who', role === 'user' ? 'YOU' : 'OBELISK'), body);
   messagesEl.append(m);
   msgBodies.set(id, { m, body });
+  if (role === 'assistant') markUnread('chat', $('#chat-panel'));
   return body;
 }
 const stick = (box) => { box.scrollTop = box.scrollHeight; };
@@ -82,7 +115,7 @@ const activityItems = new Map();
 const TONE_OF = { running: 'tone-busy', done: 'tone-ok', error: 'tone-error' };
 function upsertActivity({ id, text, status }) {
   let li = activityItems.get(id);
-  if (!li) { li = el('li'); activityItems.set(id, li); activityEl.prepend(li); }
+  if (!li) { li = el('li'); activityItems.set(id, li); activityEl.prepend(li); markUnread('act', $('#activity-panel')); }
   li.textContent = text;
   li.className = TONE_OF[status] || 'tone-idle';
 }
@@ -107,6 +140,119 @@ function addApproval({ id, action, detail }) {
 }
 function removeApproval(id) { approvalItems.get(id)?.remove(); approvalItems.delete(id); }
 
+// ---- boards: pages of cards; one is on screen on every display -------
+const ACCENTS = { amber: '#c9973f', gold: '#d8b25a', orange: '#d4794a', red: '#c4614b', rose: '#cf7896', violet: '#9b86d6', blue: '#6f9bd8', cyan: '#4fb3c9', teal: '#4fa99a', green: '#8fa86a', lime: '#a9c25a', ice: '#a9bed6' }; // matches server/boards.js
+let boardList = [{ id: 'main', name: 'Main', accent: ACCENTS.amber }], activeBoard = 'main';
+const boardOf = (card) => card.board || 'main';
+const tabsEl = $('#board-tabs'), menu = $('#board-menu');
+const boardTabs = new Map(); // board id -> tab
+
+function renderBoards() {
+  boardTabs.clear();
+  tabsEl.replaceChildren(...boardList.map((b) => {
+    const t = el('button', `board-tab${b.id === activeBoard ? ' on' : ''}`);
+    t.type = 'button'; t.dataset.board = b.id; t.style.setProperty('--dot', b.accent);
+    t.title = b.id === activeBoard ? 'Tap to rename, recolour or delete' : `Show ${b.name}`;
+    t.append(el('span', 'dot'), el('span', '', b.name));
+    boardTabs.set(b.id, t);
+    return t;
+  }));
+  boardTabs.get(activeBoard)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (menu.hidden) applyAccent();
+}
+const applyAccent = (hex) => document.documentElement.style.setProperty('--accent', hex || boardList.find((b) => b.id === activeBoard)?.accent || ACCENTS.amber);
+tabsEl.addEventListener('click', (e) => {
+  const t = e.target.closest('.board-tab'); if (!t) return;
+  if (t.dataset.board === activeBoard) openBoardMenu(t.dataset.board);
+  else request('POST', `/api/boards/${encodeURIComponent(t.dataset.board)}/activate`).catch(() => {});
+});
+$('#board-add').addEventListener('click', () => openBoardMenu(null));
+
+// one form for "new board" and "edit board"; the accent previews live on the whole HUD
+let menuFor = null, menuAccent = '', menuMode = 'ring';
+const syncModeSeg = () => { for (const b of $('#bm-mode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.value === menuMode); };
+$('#bm-mode').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { menuMode = b.dataset.value; syncModeSeg(); } });
+function openBoardMenu(id) {
+  menuFor = id;
+  const b = boardList.find((x) => x.id === id);
+  $('#bm-title').textContent = b ? `EDIT BOARD` : 'NEW BOARD';
+  $('#bm-name').value = b ? b.name : '';
+  $('#bm-save').textContent = b ? 'SAVE' : 'CREATE';
+  $('#bm-delete').hidden = !b || b.id === 'main';
+  $('#bm-error').hidden = true;
+  pickAccent(b ? b.accent : Object.values(ACCENTS)[(boardList.length * 5) % 12]);
+  menuMode = b?.mode || 'ring'; syncModeSeg();
+  menu.hidden = false;
+  if (!matchMedia('(pointer: coarse)').matches || !b) $('#bm-name').focus();
+}
+function closeBoardMenu() { menu.hidden = true; menuFor = null; applyAccent(); }
+function pickAccent(hex) {
+  menuAccent = hex.toLowerCase();
+  applyAccent(menuAccent);
+  for (const s of $('#bm-swatches').querySelectorAll('.swatch')) s.classList.toggle('on', s.dataset.hex === menuAccent || (s.classList.contains('custom') && !Object.values(ACCENTS).includes(menuAccent)));
+}
+$('#bm-swatches').append(...Object.entries(ACCENTS).map(([name, hex]) => {
+  const s = el('button', 'swatch'); s.type = 'button'; s.dataset.hex = hex; s.title = name; s.setAttribute('aria-label', name);
+  s.style.setProperty('--sw', hex); s.addEventListener('click', () => pickAccent(hex)); return s;
+}), (() => {
+  const s = el('label', 'swatch custom'); s.title = 'Custom colour';
+  const i = el('input'); i.type = 'color'; i.setAttribute('aria-label', 'Custom colour');
+  i.addEventListener('input', () => pickAccent(i.value)); s.append(i); return s;
+})());
+menu.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('#bm-name').value.trim();
+  try {
+    if (menuFor) await request('PUT', `/api/boards/${encodeURIComponent(menuFor)}`, { name: name || undefined, accent: menuAccent, mode: menuMode });
+    else await request('POST', '/api/boards', { name, accent: menuAccent, mode: menuMode });
+    closeBoardMenu();
+  } catch (err) { $('#bm-error').textContent = err.message; $('#bm-error').hidden = false; }
+});
+$('#bm-cancel').addEventListener('click', closeBoardMenu);
+$('#bm-delete').addEventListener('click', async () => {
+  const b = boardList.find((x) => x.id === menuFor); if (!b) return;
+  const n = [...cards.values()].filter((c) => boardOf(c.data) === b.id).length;
+  if (!confirm(`Delete the ${b.name} board${n ? ` and its ${n} card${n === 1 ? '' : 's'}` : ''}?`)) return;
+  try { await request('DELETE', `/api/boards/${encodeURIComponent(b.id)}`); closeBoardMenu(); } catch (err) { $('#bm-error').textContent = err.message; $('#bm-error').hidden = false; }
+});
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) closeBoardMenu(); });
+addEventListener('pointerdown', (e) => { if (!menu.hidden && !menu.contains(e.target) && !e.target.closest('.board-tab')) closeBoardMenu(); });
+
+// ---- research launcher: web research or YouTube-only, onto this board or a new one ----
+const rmenu = $('#research-menu');
+const rstate = { mode: 'web', depth: 'standard', target: 'current' };
+function syncResearchMenu() {
+  for (const b of rmenu.querySelectorAll('.seg button')) b.classList.toggle('on', rstate[b.parentElement.dataset.key] === b.dataset.value);
+  $('#rm-depth').hidden = rstate.mode !== 'web';
+  $('#rm-topic').placeholder = rstate.mode === 'web' ? 'Topic, e.g. heat pumps in Europe' : 'Search YouTube for...';
+  $('#rm-go').textContent = rstate.mode === 'web' ? 'START RESEARCH' : 'FIND VIDEOS';
+  $('#rm-board').textContent = boardList.find((b) => b.id === activeBoard)?.name || 'this board';
+}
+rmenu.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg button'); if (!b) return;
+  rstate[b.parentElement.dataset.key] = b.dataset.value; syncResearchMenu();
+});
+$('#research-open').addEventListener('click', () => {
+  if (!rmenu.hidden) return closeResearch();
+  closeBoardMenu(); $('#rm-error').hidden = true; syncResearchMenu(); rmenu.hidden = false; $('#rm-topic').focus();
+});
+function closeResearch() { rmenu.hidden = true; }
+$('#rm-cancel').addEventListener('click', closeResearch);
+rmenu.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const topic = $('#rm-topic').value.trim(); if (!topic) return $('#rm-topic').focus();
+  const go = $('#rm-go'); go.disabled = true;
+  try {
+    const board = rstate.target === 'new' ? 'new' : undefined;
+    if (rstate.mode === 'web') await request('POST', '/api/research', { topic, depth: rstate.depth, board });
+    else await request('POST', '/api/videos', { query: topic, count: 4, board });
+    $('#rm-topic').value = ''; closeResearch();
+  } catch (err) { $('#rm-error').textContent = err.message; $('#rm-error').hidden = false; }
+  finally { go.disabled = false; }
+});
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !rmenu.hidden) closeResearch(); });
+addEventListener('pointerdown', (e) => { if (!rmenu.hidden && !rmenu.contains(e.target) && e.target.id !== 'research-open') closeResearch(); });
+
 // ---- cards -----------------------------------------------------------
 const cards = new Map();            // id -> { el, data }
 const POS_KEY = 'obelisk.pos';
@@ -115,21 +261,34 @@ try { positions = JSON.parse(localStorage.getItem(POS_KEY) || '{}'); } catch { /
 const savePos = () => localStorage.setItem(POS_KEY, JSON.stringify(positions));
 let zTop = 1, enterIndex = 0;
 
+// Live cards tick locally against the core's clock (skew measured at each snapshot).
+let skew = 0;
+const nowMs = () => Date.now() + skew;
+const tickers = new Map(); // card node -> tick(now, node)
+// act(null) only re-draws the card (e.g. entering edit mode); every real change goes to the core.
+const cardAction = (id, action, opts) => request('POST', `/api/cards/${encodeURIComponent(id)}/action`, { action, ...opts }).catch(() => {});
+
 function fillCard(node, card, full = false) {
   node.dataset.kind = card.kind;
+  node.classList.remove('tone-idle', 'tone-ok', 'tone-error', 'ringing', 'paused'); delete node.dataset.tone;
   node.classList.toggle('tone-busy', card.kind === 'loading');
+  tickers.delete(node);
   const head = el('header', 'card-head');
-  head.append(el('span', 'card-title', card.title || card.kind), el('span', 'card-tag', card.kind));
+  const redundant = String(card.title || '').toLowerCase().includes(card.kind);
+  const tag = { todo: 'list' }[card.kind] || card.kind;
+  head.append(el('span', 'card-title', card.title || card.kind), card.placeholder ? el('span', 'card-tag mock', 'MOCK') : el('span', 'card-tag', redundant || String(card.title || '').toLowerCase().includes(tag) ? '' : tag));
   const body = el('div', 'card-body');
   node.classList.forEach((c) => c.startsWith('kind-') && node.classList.remove(c));
   node.classList.add(`kind-${card.kind}`);
 
   switch (card.kind) {
     case 'stat': {
-      const v = el('div', 'stat-val', String(card.value ?? ''));
+      const text = String(card.value ?? '');
+      const v = el('div', `stat-val${text.length > 14 ? ' len-l' : text.length > 7 ? ' len-m' : ''}`, text);
       if (card.unit) v.append(el('span', 'stat-unit', String(card.unit)));
       body.append(v);
       if (card.caption) body.append(el('div', 'caption', String(card.caption)));
+      { const s = sourceLink(card.source_url); if (s) body.append(s); }
       break;
     }
     case 'bars':
@@ -145,6 +304,48 @@ function fillCard(node, card, full = false) {
     case 'article':
       body.append(el('div', 'article-body', String(card.body ?? '')));
       if (card.source) body.append(el('div', 'article-src', String(card.source)));
+      { const s = sourceLink(card.source_url); if (s) body.append(s); }
+      break;
+    case 'quote': {
+      body.append(el('blockquote', 'quote-text', `\u201c${card.text}\u201d`));
+      if (card.author || card.role) { const who = el('div', 'quote-by'); who.append(el('span', 'quote-author', card.author || ''), card.role ? el('span', 'quote-role', card.role) : ''); body.append(who); }
+      const s = sourceLink(card.source_url); if (s) body.append(s);
+      break;
+    }
+    case 'video': {
+      const href = safeUrl(card.href);
+      if (card.yt && /^[\w-]{11}$/.test(card.yt)) {
+        if (full) {
+          const frame = el('iframe', 'video-frame');
+          frame.src = `https://www.youtube-nocookie.com/embed/${card.yt}?autoplay=1&rel=0&playsinline=1`;
+          frame.title = card.title || 'Video'; frame.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'; frame.allowFullscreen = true;
+          frame.referrerPolicy = 'strict-origin-when-cross-origin';
+          body.append(frame);
+        } else {
+          const thumb = el('div', 'video-thumb');
+          const img = el('img'); img.src = `https://i.ytimg.com/vi/${card.yt}/hqdefault.jpg`; img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer'; img.draggable = false;
+          thumb.append(img, el('span', 'video-play', '\u25b6'));
+          body.append(thumb);
+        }
+      }
+      if (card.channel) body.append(el('div', 'caption', card.channel));
+      if (href) body.append(extLink(href, 'src-link', `${card.yt ? 'OPEN ON YOUTUBE' : hostOf(href).toUpperCase()} \u2197`));
+      break;
+    }
+    case 'sources': {
+      const list = el('ol', 'src-list');
+      for (const l of card.links || []) {
+        const href = safeUrl(l.href); if (!href) continue;
+        const li = el('li'); li.append(extLink(href, 'src-title', l.title || hostOf(href)), el('span', 'src-host', hostOf(href)));
+        list.append(li);
+      }
+      body.append(list);
+      break;
+    }
+    case 'chart':
+      renderChart(card, body, full);
+      if (card.caption) body.append(el('div', 'caption', card.caption));
+      { const s = sourceLink(card.source_url); if (s) body.append(s); }
       break;
     case 'media': {
       const src = safeUrl(card.src);
@@ -167,40 +368,175 @@ function fillCard(node, card, full = false) {
     }
     case 'loading':
       body.append(el('div', 'sk'), el('div', 'sk'), el('div', 'sk'));
+      if (card.body) body.append(el('div', 'loading-steps', card.body));
       break;
-    default:
-      body.append(el('div', 'caption', 'Unsupported card kind.'));
+    default: {
+      const act = (action, opts) => { if (action) return cardAction(card.id, action, opts); redraw(card.id); return Promise.resolve(); };
+      const live = LIVE_KINDS.has(card.kind) && renderLive(card, body, act, full);
+      if (live) { tickers.set(node, live.tick); live.tick(nowMs(), node); }
+      else body.append(el('div', 'caption', 'Unsupported card kind.'));
+    }
   }
   const x = el('button', 'card-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Remove card');
   x.addEventListener('click', (e) => { e.stopPropagation(); request('DELETE', `/api/cards/${encodeURIComponent(card.id)}`).catch(() => {}); });
   head.append(x);
-  const kids = [head, body];
-  if (card.placeholder) kids.push(el('span', 'badge', 'PLACEHOLDER DATA'));
-  node.replaceChildren(...kids);
+  const keep = keepField(node);
+  if (full) node.replaceChildren(head, body);
+  else {
+    const grip = el('span', 'card-resize'); grip.title = 'Drag to resize. Double-click to reset.'; grip.setAttribute('aria-hidden', 'true');
+    node.replaceChildren(head, body, grip);
+  }
+  restoreField(node, keep);
+  if (!full) requestAnimationFrame(() => fitBody(node));
 }
 
+// A position is { x: 0..1 of the free width, a: angle around the orb (ring boards), py: px from
+// the top }. Width follows the screen; height does not, so a full board scrolls instead of piling up.
 function applyPos(c) {
   const p = positions[c.data.id]; if (!p) return;
-  const maxX = Math.max(0, board.clientWidth - c.el.offsetWidth);
-  const maxY = Math.max(0, board.clientHeight - c.el.offsetHeight);
-  c.el.style.left = `${p.x * maxX}px`;
-  c.el.style.top = `${p.y * maxY}px`;
+  applySize(c.el, p);
+  if (p.py == null) p.py = (p.y || 0) * Math.max(0, board.clientHeight - c.el.offsetHeight); // older saved format
+  if (isRing()) {
+    if (p.a == null) p.a = angleAt(c, (p.x || 0) * Math.max(0, board.clientWidth - c.el.offsetWidth));
+    return ringPlace(c);
+  }
+  flatStyle(c.el);
+  c.el.style.left = `${p.x * Math.max(0, board.clientWidth - c.el.offsetWidth)}px`;
+  c.el.style.top = `${p.py}px`;
+}
+const setPos = (c, left, top) => {
+  const o = positions[c.data.id] || {};
+  positions[c.data.id] = { ...o, x: left / Math.max(1, board.clientWidth - c.el.offsetWidth), py: Math.max(0, top), ...(isRing() ? { a: angleAt(c, left) } : {}) };
+};
+
+// ---- ring boards: cards on a cylinder around the orb. Drag empty space sideways to spin. ----
+// yaw is the angle facing the viewer (per board, per device). A card at angle a sits at
+// a - yaw: in front at 0, at the sides near +-90deg, behind the orb near 180deg (dim, blurred).
+const YAW_KEY = 'obelisk.yaw';
+let yaws = {};
+try { yaws = JSON.parse(localStorage.getItem(YAW_KEY) || '{}'); } catch { /* ignore */ }
+let yaw = 0, ringFrame = 0;
+const isRing = () => (boardList.find((b) => b.id === activeBoard)?.mode || 'ring') === 'ring';
+const ringR = () => clamp((board.clientWidth - 270) / 2, 150, 900); // a card at the side still fits on the board
+const norm = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+// The angle that puts a card's centre at this left offset (front half of the ring).
+const angleAt = (c, left) => yaw + Math.asin(clamp((left + c.el.offsetWidth / 2 - board.clientWidth / 2) / ringR(), -1, 1));
+function ringPlace(c) {
+  if (c.el.classList.contains('dragging')) return;
+  const p = positions[c.data.id], R = ringR(), al = norm(p.a - yaw), cos = Math.cos(al), sin = Math.sin(al);
+  const s = c.el.style;
+  s.left = `${board.clientWidth / 2 + R * sin - c.el.offsetWidth / 2}px`;
+  s.top = `${p.py}px`;
+  s.setProperty('--tz', `${((cos - 1) * R * 0.9).toFixed(1)}px`);
+  s.setProperty('--ry', `${(-sin * 22).toFixed(1)}deg`);
+  s.opacity = cos < 0 ? (0.28 + 0.72 * (1 + cos)).toFixed(2) : '';
+  s.filter = cos < -0.3 ? `blur(${((-cos - 0.3) * 3).toFixed(1)}px)` : '';
+  s.zIndex = String(500 + Math.round(cos * 400));
+  c.el.classList.toggle('behind', cos < -0.15); // behind the orb: not clickable until spun round
+}
+function flatStyle(node) {
+  const s = node.style; s.removeProperty('--tz'); s.removeProperty('--ry'); s.opacity = ''; s.filter = '';
+  node.classList.remove('behind');
+}
+function setYaw(v, save = false) {
+  yaw = v; yaws[activeBoard] = v;
+  bgOrb.setYaw(-v);
+  if (!ringFrame) ringFrame = requestAnimationFrame(() => { ringFrame = 0; for (const c of cards.values()) if (!c.el.hidden && positions[c.data.id]?.a != null) ringPlace(c); });
+  if (save) localStorage.setItem(YAW_KEY, JSON.stringify(yaws));
+}
+// Animate the view to an angle (shortest way round).
+let spinAnim = 0;
+function spinTo(target) {
+  cancelAnimationFrame(spinAnim);
+  const from = yaw, delta = norm(target - from), t0 = performance.now(), dur = 420;
+  board.classList.add('spinning');
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / dur), e = 1 - (1 - k) ** 3;
+    setYaw(from + delta * e, k === 1);
+    if (k < 1) spinAnim = requestAnimationFrame(step); else board.classList.remove('spinning');
+  };
+  spinAnim = requestAnimationFrame(step);
+}
+// Drag empty space to spin, with a little momentum when let go.
+let spinDrag = null;
+board.addEventListener('pointerdown', (e) => {
+  if (!isRing() || e.button > 0 || e.target.closest('.card')) return;
+  cancelAnimationFrame(spinAnim);
+  spinDrag = { x: e.clientX, y: e.clientY, yaw0: yaw, lastX: e.clientX, lastT: performance.now(), v: 0, moved: false, id: e.pointerId };
+});
+board.addEventListener('pointermove', (e) => {
+  if (!spinDrag || e.pointerId !== spinDrag.id) return;
+  const dx = e.clientX - spinDrag.x;
+  if (!spinDrag.moved) {
+    if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(e.clientY - spinDrag.y)) return; // vertical: let the board scroll
+    spinDrag.moved = true; board.classList.add('spinning'); board.setPointerCapture(e.pointerId);
+  }
+  const now = performance.now(), dt = Math.max(1, now - spinDrag.lastT);
+  spinDrag.v = 0.7 * spinDrag.v + 0.3 * (-(e.clientX - spinDrag.lastX) / ringR() / dt);
+  spinDrag.lastX = e.clientX; spinDrag.lastT = now;
+  setYaw(spinDrag.yaw0 - dx / ringR());
+});
+const endSpin = (e) => {
+  if (!spinDrag || e.pointerId !== spinDrag.id) return;
+  const { moved } = spinDrag; let v = spinDrag.v; spinDrag = null;
+  if (!moved) return;
+  let last = performance.now();
+  const coast = (now) => { // momentum
+    const dt = now - last; last = now; v *= 0.94 ** (dt / 16);
+    setYaw(yaw + v * dt);
+    if (Math.abs(v) > 0.00004) spinAnim = requestAnimationFrame(coast); else { board.classList.remove('spinning'); setYaw(yaw, true); }
+  };
+  spinAnim = requestAnimationFrame(coast);
+};
+board.addEventListener('pointerup', endSpin);
+board.addEventListener('pointercancel', endSpin);
+// Trackpad sideways swipe or Shift+wheel spins; plain vertical wheel scrolls.
+board.addEventListener('wheel', (e) => {
+  if (!isRing()) return;
+  const dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
+  if (!dx) return;
+  e.preventDefault(); cancelAnimationFrame(spinAnim); setYaw(yaw + dx / ringR(), true);
+}, { passive: false });
+// Arrow keys turn the ring by one card.
+addEventListener('keydown', (e) => {
+  if (!isRing() || focusedId || app.dataset.view !== 'board' || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  e.preventDefault(); spinTo(yaw + (e.key === 'ArrowRight' ? 1 : -1) * (260 / ringR()));
+});
+
+// ---- card sizes: { w, h } in px, saved with the position (per device). No size = the default. ----
+const MIN_W = 150, MIN_H = 90;
+function applySize(node, p) {
+  const w = p?.w ? Math.min(p.w, board.clientWidth) : 0;
+  node.style.width = w ? `${w}px` : '';
+  node.style.height = p?.h ? `${p.h}px` : '';
+  node.classList.toggle('sized', !!p?.h);
+  fitBody(node);
+}
+// A card made shorter than its content scrolls inside; on touch it is then dragged by its title bar.
+function fitBody(node) {
+  const body = node.querySelector(':scope > .card-body'); if (!body) return;
+  body.classList.toggle('scrolls', node.classList.contains('sized') && body.scrollHeight > body.clientHeight + 1);
 }
 
-// Scatter, don't grid: sample candidates, keep the one overlapping least.
+// Scatter, don't grid: sample candidates in the visible part of the board, keep the one overlapping least.
 function place(c) {
   const W = board.clientWidth, H = board.clientHeight, w = c.el.offsetWidth, h = c.el.offsetHeight;
-  const maxX = Math.max(0, W - w), maxY = Math.max(0, H - h);
+  const maxX = Math.max(0, W - w), maxY = Math.max(0, H - h), top = board.scrollTop;
+  // ring: only the front arc (where the viewer is looking) and only the cards in it count
+  const ring = isRing(), arc = ring ? Math.min(maxX / 2, ringR() * Math.sin(0.8)) : maxX / 2;
   const r = rng(hash(c.data.id) ^ cards.size);
-  const others = [...cards.values()].filter((o) => o !== c && o.el.style.left).map((o) => ({ x: o.el.offsetLeft, y: o.el.offsetTop, w: o.el.offsetWidth, h: o.el.offsetHeight }));
+  const others = [...cards.values()].filter((o) => o !== c && !o.el.hidden && !o.el.classList.contains('behind') && o.el.style.left).map((o) => ({ x: o.el.offsetLeft, y: o.el.offsetTop, w: o.el.offsetWidth, h: o.el.offsetHeight }));
   let best = null;
-  for (let i = 0; i < 40; i++) {
-    const x = r() * maxX, y = r() * maxY;
+  for (let i = 0; i < 60; i++) {
+    const spread = Math.min(1, 0.2 + i / 30); // start near the centre, widen the search as it fails
+    const x = clamp(maxX / 2 + (r() - 0.5) * 2 * arc * spread, 0, maxX), y = top + maxY * clamp(0.5 + (r() - 0.5) * spread, 0, 1);
     const overlap = others.reduce((s, o) => s + Math.max(0, Math.min(x + w, o.x + o.w) - Math.max(x, o.x)) * Math.max(0, Math.min(y + h, o.y + o.h) - Math.max(y, o.y)), 0);
-    if (!best || overlap < best.overlap) best = { x, y, overlap };
-    if (overlap === 0) break;
+    const score = overlap + 0.002 * ((x - maxX / 2) ** 2 + (y - top - maxY / 2) ** 2); // overlap dominates; distance breaks ties
+    if (!best || score < best.score) best = { x, y, score };
+    if (overlap === 0 && i >= 6) break;
   }
-  positions[c.data.id] = { x: maxX ? best.x / maxX : 0, y: maxY ? best.y / maxY : 0 };
+  setPos(c, best.x, best.y);
   savePos();
   applyPos(c);
 }
@@ -223,12 +559,117 @@ function upsertCard(card) {
   }
   c.data = card;
   fillCard(c.el, card);
-  if (isNew && !positions[card.id]) place(c); else applyPos(c);
-  if (!isNew) { c.el.classList.remove('resolved'); void c.el.offsetWidth; c.el.classList.add('resolved'); }
+  const onBoard = boardOf(card) === activeBoard;
+  c.el.hidden = !onBoard;
+  if (onBoard) { if (positions[card.id]) applyPos(c); else place(c); }
+  if (!isNew && !LIVE_KINDS.has(card.kind)) { c.el.classList.remove('resolved'); void c.el.offsetWidth; c.el.classList.add('resolved'); }
   if (focusedId === card.id) renderFocus();
+  syncArrange();
 }
+// One clock for every live card on screen. While a finished timer is unacknowledged
+// (and for at most a minute), chime every few seconds on this screen.
+let lastChime = 0;
+setInterval(() => {
+  const now = nowMs();
+  for (const [node, tick] of tickers) node.isConnected ? tick(now, node) : tickers.delete(node);
+  const ringing = new Set([...cards.values()].filter((c) => isRinging(c.data, now)).map((c) => boardOf(c.data)));
+  for (const [id, t] of boardTabs) t.classList.toggle('ringing', ringing.has(id) && id !== activeBoard);
+  if (now - lastChime > 3000 && ringing.size) { lastChime = now; chime(); navigator.vibrate?.([180, 90, 180]); }
+}, 100);
+const announced = new Set();
+function onAlert({ id, text }) {
+  lastChime = nowMs(); chime(); navigator.vibrate?.([180, 90, 180]);
+  if (!announced.has(id + text)) { announced.add(id + text); voice.announce(text); }
+}
+
+// Tidy the visible cards into centred columns: each card (in reading order) drops into the
+// shortest column, which packs cards of different heights better than rows.
+// byArrival: keep the order the cards arrived in (a research report's order) instead of reading order.
+// only: lay out just these cards (new results) in their own block below the board's other cards.
+function arrange(byArrival = false, only = null) {
+  let list = [...cards.values()].filter((c) => !c.el.hidden);
+  let below = null;
+  if (only) {
+    const rest = list.filter((c) => !only.has(c.data.id));
+    list = list.filter((c) => only.has(c.data.id));
+    if (rest.length) below = Math.max(...rest.map((c) => c.el.offsetTop + c.el.offsetHeight)) + 36;
+  }
+  if (byArrival !== true) list.sort((a, b) => (a.el.offsetTop - b.el.offsetTop) || (a.el.offsetLeft - b.el.offsetLeft));
+  if (!list.length) return;
+  if (isRing()) return arrangeRing(list, only);
+  const W = board.clientWidth, H = board.clientHeight, gap = 20;
+  const cw = Math.max(...list.map((c) => c.el.offsetWidth));
+  const cols = Math.max(1, Math.min(list.length, Math.floor((W - gap) / (cw + gap))));
+  const left = Math.max(0, (W - (cols * cw + (cols - 1) * gap)) / 2);
+  const heights = new Array(cols).fill(0), slots = [];
+  for (const c of list) {
+    const i = heights.indexOf(Math.min(...heights));
+    slots.push({ c, x: left + i * (cw + gap) + (cw - c.el.offsetWidth) / 2, y: heights[i] });
+    heights[i] += c.el.offsetHeight + gap;
+  }
+  const top = below ?? Math.max(gap, (H - (Math.max(...heights) - gap)) / 2); // centred when it fits, else from the top (the board scrolls)
+  board.classList.add('arranging');
+  for (const { c, x, y } of slots) {
+    setPos(c, x, top + y);
+    applyPos(c);
+  }
+  savePos();
+  // scroll once the cards have finished moving (until then the board is not yet tall enough)
+  setTimeout(() => { board.classList.remove('arranging'); board.scrollTo({ top: below == null ? 0 : Math.max(0, top - 24), behavior: 'smooth' }); }, 620);
+}
+// Ring: columns spaced one card apart around the orb, the first in front of the viewer, then
+// alternately right and left, so a few cards sit in view and many wrap all the way round.
+function arrangeRing(list, only) {
+  const H = board.clientHeight, gap = 20, R = ringR();
+  const cw = Math.max(...list.map((c) => c.el.offsetWidth)), step = ((cw + gap) * 1.1) / R;
+  const cols = Math.max(1, Math.min(list.length, Math.floor((2 * Math.PI) / step)));
+  const order = [0]; for (let k = 1; order.length < cols; k++) { order.push(k); if (order.length < cols) order.push(-k); }
+  let below = null;
+  if (only) { // new results: below whatever is already in the front arc
+    const front = [...cards.values()].filter((c) => !c.el.hidden && !only.has(c.data.id) && positions[c.data.id]?.a != null && Math.abs(norm(positions[c.data.id].a - yaw)) < step * (cols / 2 + 0.5));
+    if (front.length) below = Math.max(...front.map((c) => c.el.offsetTop + c.el.offsetHeight)) + 36;
+  }
+  const heights = new Array(cols).fill(0), slots = [];
+  for (const c of list) {
+    const i = heights.indexOf(Math.min(...heights));
+    slots.push({ c, a: yaw + order[i] * step, y: heights[i] });
+    heights[i] += c.el.offsetHeight + gap;
+  }
+  const top = below ?? Math.max(gap, (H - (Math.max(...heights) - gap)) / 2);
+  board.classList.add('arranging');
+  for (const { c, a, y } of slots) { positions[c.data.id] = { ...(positions[c.data.id] || {}), a, py: top + y }; applyPos(c); }
+  savePos();
+  setTimeout(() => { board.classList.remove('arranging'); board.scrollTo({ top: below == null ? 0 : Math.max(0, top - 24), behavior: 'smooth' }); }, 620);
+}
+const arrangeBtn = $('#arrange');
+arrangeBtn.addEventListener('click', () => arrange());
+function syncArrange() {
+  const n = [...cards.values()].filter((c) => !c.el.hidden).length;
+  arrangeBtn.hidden = n < 2; $('#board-empty').hidden = n > 0;
+}
+// Show the active board's cards. A board nobody has arranged yet starts tidy.
+function showBoard(fresh) {
+  const ring = isRing();
+  board.classList.toggle('ring', ring);
+  yaw = ring ? (yaws[activeBoard] || 0) : 0; bgOrb.setYaw(-yaw);
+  const vis = [];
+  for (const c of cards.values()) { c.el.hidden = boardOf(c.data) !== activeBoard; if (!c.el.hidden) vis.push(c); }
+  fresh ??= !vis.some((c) => positions[c.data.id]);
+  for (const c of vis) { if (positions[c.data.id]) applyPos(c); else place(c); }
+  if (fresh && vis.length > 1) requestAnimationFrame(arrange);
+  if (focusedId && cards.get(focusedId)?.el.hidden) closeFocus();
+  syncArrange();
+}
+
+// re-draw one card (board and expanded view) from the data we already have
+function redraw(id) {
+  const c = cards.get(id); if (!c) return;
+  fillCard(c.el, c.data);
+  if (focusedId === id) renderFocus();
+}
+
 function removeCard(id) {
-  cards.get(id)?.el.remove(); cards.delete(id); delete positions[id]; savePos();
+  cards.get(id)?.el.remove(); cards.delete(id); delete positions[id]; savePos(); syncArrange();
   if (focusedId === id) closeFocus();
 }
 
@@ -236,33 +677,114 @@ function removeCard(id) {
 let drag = null;
 board.addEventListener('pointerdown', (e) => {
   const node = e.target.closest('.card');
-  if (!node || e.button > 0 || e.target.closest('a, .card-x')) return;
+  if (!node || e.button > 0) return;
+  if (e.target.closest('.card-resize')) return startResize(e, node);
+  if (e.target.closest('a, button, input, textarea, select, label, .card-body.scrolls')) return;
   node.style.zIndex = String(++zTop);
   node.setPointerCapture(e.pointerId);
-  drag = { node, x: e.clientX, y: e.clientY, left: node.offsetLeft, top: node.offsetTop, moved: false };
+  drag = { node, x: e.clientX, y: e.clientY, left: node.offsetLeft, top: node.offsetTop, scroll: board.scrollTop, moved: false };
 });
+// While dragging near the top or bottom edge, scroll the board so a card can go anywhere on it.
+let edgeTimer = 0;
+function edgeScroll(clientY) {
+  clearInterval(edgeTimer); edgeTimer = 0;
+  const r = board.getBoundingClientRect(), zone = 48;
+  const dir = clientY > r.bottom - zone ? 1 : clientY < r.top + zone && board.scrollTop > 0 ? -1 : 0;
+  const side = isRing() && drag ? (drag.lastX > r.right - zone ? 1 : drag.lastX < r.left + zone ? -1 : 0) : 0;
+  if (dir || side) edgeTimer = setInterval(() => {
+    if (!drag) return clearInterval(edgeTimer);
+    if (dir) board.scrollTop += dir * 14;
+    if (side) setYaw(yaw + side * 0.025);
+    moveDrag(drag.lastX, drag.lastY);
+  }, 16);
+}
+function moveDrag(cx, cy) {
+  const dx = cx - drag.x, dy = cy - drag.y + (board.scrollTop - drag.scroll);
+  drag.node.style.left = `${clamp(drag.left + dx, 0, Math.max(0, board.clientWidth - drag.node.offsetWidth))}px`;
+  drag.node.style.top = `${clamp(drag.top + dy, 0, Math.max(board.clientHeight, board.scrollHeight) - drag.node.offsetHeight + 60)}px`;
+}
 board.addEventListener('pointermove', (e) => {
   if (!drag) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
   drag.moved = true; drag.node.classList.add('dragging');
-  drag.node.style.left = `${clamp(drag.left + dx, 0, Math.max(0, board.clientWidth - drag.node.offsetWidth))}px`;
-  drag.node.style.top = `${clamp(drag.top + dy, 0, Math.max(0, board.clientHeight - drag.node.offsetHeight))}px`;
+  drag.lastX = e.clientX; drag.lastY = e.clientY;
+  moveDrag(e.clientX, e.clientY);
+  edgeScroll(e.clientY);
+  const tab = document.elementFromPoint(e.clientX, e.clientY)?.closest('.board-tab:not(.on):not(.add)');
+  if (tab !== drag.tab) { drag.tab?.classList.remove('drop'); tab?.classList.add('drop'); drag.tab = tab; }
 });
 const endDrag = (e) => {
   if (!drag) return;
-  const { node, moved } = drag; drag = null;
-  node.classList.remove('dragging');
+  const { node, moved, tab } = drag; drag = null; clearInterval(edgeTimer);
+  node.classList.remove('dragging'); tab?.classList.remove('drop');
   const id = node.dataset.id;
-  if (moved && e.type === 'pointerup') {
-    const maxX = Math.max(1, board.clientWidth - node.offsetWidth), maxY = Math.max(1, board.clientHeight - node.offsetHeight);
-    positions[id] = { x: node.offsetLeft / maxX, y: node.offsetTop / maxY };
-    savePos();
-  } else if (!moved && e.type === 'pointerup') openFocus(id);
+  if (moved && tab && e.type === 'pointerup') { // dropped on another board's tab
+    delete positions[id]; savePos();
+    request('POST', `/api/cards/${encodeURIComponent(id)}/move`, { board: tab.dataset.board }).catch(() => applyPos(cards.get(id)));
+  } else if (moved && e.type === 'pointerup') {
+    const c = cards.get(id); if (c) { setPos(c, node.offsetLeft, node.offsetTop); savePos(); applyPos(c); }
+  } else if (!moved && e.type === 'pointerup') {
+    const c = cards.get(id), p = positions[id];
+    if (c && isRinging(c.data, nowMs())) cardAction(id, 'dismiss'); // tap a ringing card to silence it everywhere
+    else if (isRing() && p?.a != null && Math.abs(norm(p.a - yaw)) > 0.35) spinTo(p.a); // at the side: bring it round first
+    else openFocus(id);
+  }
 };
 board.addEventListener('pointerup', endDrag);
 board.addEventListener('pointercancel', endDrag);
 new ResizeObserver(() => cards.forEach(applyPos)).observe(board);
+
+// Resize from the bottom-right grip. Sideways sets the width; down/up sets a height only once it
+// has really moved (a sideways drag keeps the height following the content).
+let rs = null;
+function startResize(e, node) {
+  e.preventDefault(); e.stopPropagation();
+  const id = node.dataset.id, c = cards.get(id); if (!c) return;
+  const now = performance.now();
+  if (rs?.id === id && now - rs.at < 350) { rs = null; resetSize(c); return; } // double-click / double-tap
+  node.style.zIndex = String(++zTop);
+  node.setPointerCapture(e.pointerId);
+  const p = positions[id] || {};
+  rs = { id, c, at: now, x: e.clientX, y: e.clientY, w: node.offsetWidth, h: node.offsetHeight, hadH: !!p.h, active: true };
+  node.classList.add('resizing');
+}
+function resetSize(c) {
+  const p = positions[c.data.id]; if (!p) return;
+  const left = c.el.offsetLeft; delete p.w; delete p.h;
+  applySize(c.el, p); setPos(c, left, c.el.offsetTop); savePos(); applyPos(c);
+}
+board.addEventListener('pointermove', (e) => {
+  if (!rs?.active) return;
+  const dx = e.clientX - rs.x, dy = e.clientY - rs.y, node = rs.c.el;
+  const w = clamp(rs.w + dx, MIN_W, board.clientWidth - node.offsetLeft);
+  node.style.width = `${w}px`;
+  if (rs.hadH || Math.abs(dy) > 8) {
+    node.style.height = `${Math.max(MIN_H, rs.h + dy)}px`; node.classList.add('sized'); rs.sizedH = true;
+  }
+  fitBody(node);
+});
+const endResize = () => {
+  if (!rs?.active) return;
+  const { c } = rs; rs.active = false; c.el.classList.remove('resizing');
+  const p = positions[c.data.id] || {};
+  p.w = c.el.offsetWidth; if (rs.sizedH) p.h = c.el.offsetHeight;
+  positions[c.data.id] = p;
+  setPos(c, c.el.offsetLeft, c.el.offsetTop); savePos(); fitBody(c.el);
+};
+board.addEventListener('pointerup', endResize);
+board.addEventListener('pointercancel', endResize);
+
+// Keep the focused field, its text and caret when a card re-renders under the user's fingers.
+function keepField(root) {
+  const a = document.activeElement;
+  return a && root.contains(a) && a.dataset.key ? { key: a.dataset.key, value: a.value, s: a.selectionStart, e: a.selectionEnd } : null;
+}
+function restoreField(root, keep) {
+  if (!keep) return;
+  const n = root.querySelector(`[data-key="${CSS.escape(keep.key)}"]`); if (!n) return;
+  n.value = keep.value; n.focus({ preventScroll: true });
+  try { n.setSelectionRange(keep.s, keep.e); } catch { /* number inputs have no selection */ }
+}
 
 // ---- focus -----------------------------------------------------------
 let focusedId = null;
@@ -270,12 +792,18 @@ function renderFocus() {
   const c = cards.get(focusedId); if (!c) return closeFocus();
   const node = el('article', 'card');
   node.dataset.kind = c.data.kind;
+  const keep = keepField(stage);
   fillCard(node, c.data, true);
   stage.replaceChildren(node);
+  restoreField(stage, keep);
 }
-function openFocus(id) { focusedId = id; focusEl.hidden = false; renderFocus(); }
+let focusOpenedAt = 0;
+function openFocus(id) { focusedId = id; focusEl.hidden = false; focusOpenedAt = performance.now(); renderFocus(); }
 function closeFocus() { focusedId = null; focusEl.hidden = true; stage.replaceChildren(); }
-focusEl.addEventListener('click', (e) => { if (e.target === focusEl || e.target === stage) closeFocus(); });
+// On touch, the click that follows the opening tap lands on whatever is now under the finger, often
+// the backdrop: ignore backdrop taps for a moment so the card does not close as it opens.
+focusEl.addEventListener('click', (e) => { if ((e.target === focusEl || e.target === stage) && performance.now() - focusOpenedAt > 450) closeFocus(); });
+$('#focus-close').addEventListener('click', closeFocus);
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && focusedId) closeFocus(); });
 
 // ---- event handling --------------------------------------------------
@@ -283,6 +811,7 @@ function handle(ev) {
   switch (ev.type) {
     case 'snapshot': {
       const s = ev.state;
+      if (Number.isFinite(ev.now)) skew = ev.now - Date.now();
       busy = !!s.busy; renderStatus();
       messagesEl.replaceChildren(); msgBodies.clear();
       for (const m of s.messages) { addMessage(m.id, m.role); appendText(m.id, m.text); msgBodies.get(m.id).m.classList.remove('streaming'); }
@@ -291,7 +820,12 @@ function handle(ev) {
       approvalsEl.replaceChildren(); approvalItems.clear();
       for (const a of Object.values(s.approvals)) addApproval(a);
       for (const id of [...cards.keys()]) if (!s.cards[id]) removeCard(id);
+      if (s.boards?.length) { boardList = s.boards; activeBoard = s.activeBoard || 'main'; }
+      renderBoards();
+      // decide before upserting: upsertCard gives each new card a position
+      const fresh = !Object.values(s.cards).some((c) => boardOf(c) === activeBoard && positions[c.id]);
       for (const card of Object.values(s.cards)) upsertCard(card);
+      showBoard(fresh);
       stick(messagesEl);
       dash.onSnapshot(s);
       ctl = s.control; renderControl();
@@ -302,9 +836,19 @@ function handle(ev) {
     case 'message.delta': appendText(ev.id, ev.text); if (spoken.has(ev.id)) voice.messageDelta(ev.id, ev.text); break;
     case 'message.end': msgBodies.get(ev.id)?.m.classList.remove('streaming'); if (spoken.delete(ev.id)) voice.messageEnd(ev.id); break;
     case 'control': ctl = ev.control; renderControl(); break;
+    case 'boards': {
+      const prev = activeBoard, wasRing = isRing();
+      boardList = ev.boards; activeBoard = ev.active;
+      const switched = prev !== activeBoard || wasRing !== isRing(); // another board, or this one changed layout
+      if (menuFor && !boardList.some((b) => b.id === menuFor)) closeBoardMenu();
+      renderBoards(); if (switched) showBoard();
+      break;
+    }
     case 'activity': upsertActivity(ev); break;
     case 'card': upsertCard(ev.card); break;
     case 'card.remove': removeCard(ev.id); break;
+    case 'alert': onAlert(ev); break;
+    case 'arrange': if (ev.board === activeBoard) requestAnimationFrame(() => requestAnimationFrame(() => arrange(true, Array.isArray(ev.ids) ? new Set(ev.ids) : null))); break;
     case 'approval.request': addApproval(ev); break;
     case 'approval.resolved': removeApproval(ev.id); break;
     case 'run': case 'run.event': case 'usage': dash.onEvent(ev); break;
@@ -373,7 +917,7 @@ $('#composer').addEventListener('submit', async (e) => {
 // voice + orb
 const spoken = new Set();
 const voice = createVoice({
-  mirror: createOrb($('#orb-bg'), { fps: 24, size: 0.42 }), canvas: $('#orb-canvas'), micButtons: [$('#mic'), $('#orb-mic')], speakToggle: $('#orb-speak'),
+  mirror: bgOrb, canvas: $('#orb-canvas'), micButtons: [$('#mic'), $('#orb-mic')], speakToggle: $('#orb-speak'),
   labelEl: $('#orb-state'), transcriptEl: $('#orb-transcript'), hintEl: $('#orb-hint'), toneEl: $('#orb-panel'),
   send: (text) => sendMessage(text, true).catch((err) => { $('#orb-hint').hidden = false; $('#orb-hint').textContent = `Could not send: ${err.message}`; }),
 });

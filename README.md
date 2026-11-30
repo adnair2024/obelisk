@@ -6,8 +6,19 @@ homelab box, reachable over the tailnet only.
 
 ## What it does
 
-- **Chat + board.** Streaming chat; the agent puts results on a scattered HUD board of cards
-  (stat, bars, article, media, link). Drag to rearrange, click to expand.
+- **Chat + boards.** Streaming chat; the agent puts results on HUD boards of cards (stat, bars,
+  article, media, link). Drag to rearrange (mouse or touch), tap to expand, ARRANGE to tidy.
+- **Research.** "Research heat pumps in Europe" starts a background web-research job (its own
+  `claude` process that can only search and read the web) and adds cards to the board on screen
+  (or a new one, if you say so): overview, cited statistics, charts, quotes, YouTube videos and sources.
+  "Find videos about ..." searches YouTube directly. Or tap RESEARCH above the board. See "Research".
+- **Editable cards.** To-do and shopping lists, notes and counters (optionally daily, with a 7-day
+  history) that you and Obelisk both edit, at the same time, without losing either change.
+- **Several boards**, each with its own accent colour; one is on screen on every display. Switch by
+  tapping a tab or saying "kitchen board" / "next board". Drag a card onto a tab to move it.
+- **Live cards.** Timers, stopwatches, countdowns and world clocks tick on every screen with
+  buttons (pause, +1m, lap, reset). The core owns deadlines: a finished timer is logged and rings
+  (chime, vibration, spoken if voice replies are on) on every open screen until dismissed.
 - **Claude Code runs.** Launch coding tasks from the UI or by asking. Each run executes in its
   own git worktree and branch (never your main checkout), with a tool allowlist and no
   `--dangerously-skip-permissions`. Live log, diff view, cancel. Always ends in a terminal state.
@@ -32,6 +43,19 @@ npm test           # unit + integration tests (use a fake `claude`, spend nothin
 
 ```
 
+On Windows, double-click a launcher in the repo root instead: `start-mock.cmd`, `start-claude.cmd`,
+`start-local.cmd`, `start-hybrid.cmd`, or `start.cmd` (uses `OBELISK_PROVIDER` from `.env`, default mock).
+They run `scripts/start.ps1`, which checks Node, saves a random `OBELISK_TOKEN` to `.env` on first run (so
+the URL stays the same), warns if the mode's `claude` CLI or local model server is missing, starts the core
+in that window and opens the HUD in your default browser. If the core is already running it just opens the
+HUD. Close the window or press Ctrl+C to stop. Add `-NoBrowser` to only run the core.
+
+If Tailscale is installed and connected, the launcher also runs `tailscale serve` (HTTPS, your tailnet
+only) and prints a second link, `https://<this-pc>.<tailnet>.ts.net/#token=...`, for your phone, iPad or
+other computers; it adds that name to the allowed hosts itself. The first time, Tailscale asks you to
+allow Serve on your tailnet: the launcher prints that approval link, and the tailnet link works as soon as
+you approve. `-NoTailnet` skips all of this. Treat the printed link like a password.
+
 Requires Node 22.13+ (uses the built-in `node:sqlite`; zero npm dependencies). The server
 prints a URL with the token in the hash. Set `OBELISK_TOKEN` to keep it stable.
 
@@ -45,6 +69,8 @@ prints a URL with the token in the hash. Set `OBELISK_TOKEN` to keep it stable.
 | `OBELISK_LOCAL_TOOLS` | hybrid: a 10-tool subset | comma-separated tool names the local model may call |
 | `OBELISK_LOCAL_API_KEY` / `OBELISK_LOCAL_TIMEOUT_MIN` | none / `10` | only if your server wants a key; per-request timeout |
 | `OBELISK_CLAUDE_MODEL` | `haiku` | model for the everyday chat brain |
+| `OBELISK_RESEARCH_MODEL` / `OBELISK_RESEARCH_TIMEOUT_MIN` | `sonnet` / `15` | model and time limit for research jobs |
+| `OBELISK_YOUTUBE_API_KEY` | none | optional; YouTube Data API instead of reading the public results page |
 | `OBELISK_DATA_DIR` | `./data` | SQLite db, memory files, run worktrees (git-ignored) |
 | `OBELISK_PROJECTS_ROOT` | parent of this repo | runs may start in git repos directly under it |
 | `OBELISK_RUN_TOOLS` | Read, Glob, Grep, Edit, Write, a few read-only git/test Bash patterns | comma-separated allowlist for runs |
@@ -71,12 +97,13 @@ is random per run, so the URL changes on every restart. `npm start`, `npm run de
 Chosen with `OBELISK_PROVIDER` (default `mock`). Each provider declares its capabilities and
 implements `handle(text, { emit, requestApproval, voice })`.
 
-- **`mock`** (`server/agent.js`): placeholder demo data, no login or network. A loading card
-  resolves into a stat card; a message containing "send", "delete" or "push" triggers a placeholder
+- **`mock`** (`server/agent.js`): placeholder demo data, no login or network. It makes real live
+  cards ("timer 5m", "10 second timer", "stopwatch", "world clock", "countdown 2026-12-25"); "demo"
+  shows a sample stat card; a message containing "send", "delete" or "push" triggers a placeholder
   approval so you can try the approve/deny flow.
 - **`claude`** (`server/providers/claude.js`): one long-lived `claude -p` process on your Claude
   login, with no built-in tools. It acts only through the `obelisk` MCP tools: `show_card`,
-  `remove_card`, `memory_list`, `memory_read`, `memory_search`, `memory_remember`, `list_runs`,
+  `remove_card`, `card_control`, `list_cards`, `board_control`, `research`, `youtube_search`, `memory_list`, `memory_read`, `memory_search`, `memory_remember`, `list_runs`,
   `get_run`, `list_projects`, `start_run` (needs approval; optional `model`), `list_sessions`,
   `steer_session` (needs approval) and `usage`. Model: `OBELISK_CLAUDE_MODEL` (default `haiku`).
 - **`local`** (`server/providers/local.js`): any OpenAI-compatible chat server (Ollama, llama.cpp
@@ -120,7 +147,7 @@ prompt-injection defence matter more, not less: approvals still gate `start_run`
 
 `npm run start:hybrid` runs the local model first and uses Claude only when needed:
 
-- the local model has a tool `ask_claude` (and a 10-tool subset, so a small model isn't overwhelmed);
+- the local model has a tool `ask_claude` (and a 14-tool subset, so a small model isn't overwhelmed);
   it is told to use it for careful reasoning, long writing, code, or when it is failing;
 - you can force it: start a message with `ask claude: ...`;
 - if the local server is unreachable the message goes to Claude, with a visible notice in the activity feed;
@@ -133,9 +160,11 @@ Control phrases, typed or spoken, are handled **by the core before any model see
 |---|---|
 | "turn on auto approve" / "... for 2 hours" | default 1 h, max 8 h; "turn off auto approve" stops it |
 | "use claude" / "use local only" / "back to hybrid" | the brain mode (remembered across restarts) |
+| "kitchen board" / "switch to the gym board" / "show me kitchen" / "next board" | puts that board on every screen; an unknown name goes to the model instead |
 
 The HUD header shows the mode and an AUTO-APPROVE countdown; tap it to stop. There is no model tool for
-any of this, so injected text cannot turn it on.
+auto-approve or the brain mode, so injected text cannot turn them on. (Boards also have a model tool,
+`board_control`, so "make a gym board in teal" works by chat or voice; boards are display only.)
 
 Auto-approve is deliberately narrow: only `start_run` (a coding run in its own worktree branch; nothing is
 merged or pushed), at most 5 per enabling, expires on its own and on restart, never `steer_session`, and
@@ -145,6 +174,79 @@ list). Each use is logged in the activity feed as `AUTO-APPROVED`. Everything el
 **Orb.** The orb's colour says who is answering: terracotta = Claude, teal = local model, slate = the
 placeholder brain (`--orb-*` in `tokens.css`). A dimmed copy runs behind every view (not the ORB view
 itself) and follows the same state: idle, listening, thinking, speaking.
+
+## Live cards and boards
+
+Live cards store absolute times (`ends_at`, `started_at`, `target`), so every screen ticks locally and
+the core sends nothing per second. Clients correct for clock skew using the snapshot's `now`.
+
+| Kind | Brain input (`show_card`) | Buttons / `card_control` actions |
+|---|---|---|
+| `timer` | `seconds` | pause, resume, reset, add (`seconds`, default 60), restart, dismiss |
+| `stopwatch` | none | pause, resume, reset, lap (last 10 kept) |
+| `countdown` | `at`: local `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, within 10 years | dismiss |
+| `clock` | `zones: [{ label, tz }]` (IANA zones, validated; none = the viewer's time) | none |
+| `todo` | `tasks: [text]` | add (`text`, one item per line), check, uncheck, toggle, edit (`item`, `text`), remove, clear_done |
+| `note` | `text` | set, append, clear |
+| `counter` | `count`, `goal`, `unit`, `daily` | increment / decrement (`value`, default 1), set, reset, goal (0 = none) |
+
+Editable cards (`todo`, `note`, `counter`) change only through these small actions, from the card's
+buttons or the brain's `card_control`, never by re-sending the whole card; so a check-off from the iPad
+and an item added by voice never overwrite each other. A to-do `item` is its position (1-based), id, or
+text (a unique partial match works). A daily counter rolls over at local midnight, keeping 7 days of
+history as mini bars. While you type in a card field, updates from elsewhere redraw the card without
+losing your text or cursor.
+
+`server/live.js` checks deadlines every second. When a timer or countdown ends it marks the card done,
+logs `TIMER DONE` in the activity feed and sends an `alert` event; screens chime every 3 s for up to a
+minute or until someone dismisses it (DISMISS, or tap the ringing card). Anything that ended while the
+core was off is marked done and logged at boot, without ringing. Tabs of other boards pulse while one of
+their cards rings. Sound needs one tap or key press on the page first (browser autoplay rules).
+
+Boards (`server/boards.js`) are `{ id, name, accent, mode }` (mode `ring` or `flat`) in the `kv` table; a card's `board` is a board id
+and cards without one belong to `main`, which cannot be deleted. Deleting a board deletes its cards.
+New cards land on the board on screen unless `show_card` names one (created if missing); a replaced card
+stays on its board. Accents are presets (amber, gold, orange, red, rose, violet, blue, cyan, teal, green,
+lime, ice) or `#rrggbb`; anything else is refused. The active board's accent becomes `--accent`. Tap the
+active tab to rename, recolour (live preview) or delete it; `+` makes a new one.
+
+## Research
+
+The brain has no web access on purpose: it can start coding runs, so it must not also read arbitrary
+pages that might contain instructions. Research is a separate job (`server/research.js`):
+
+- a one-shot `claude -p` whose only tools are `WebSearch` and `WebFetch` (no Obelisk tools, no files, no
+  shell), started in an empty folder, model `OBELISK_RESEARCH_MODEL` (default `sonnet`), at most 2 at once;
+- depth `quick` (about 5 searches), `standard` (about 10, the default) or `deep` (12-20, cross-checked);
+- it must cite a URL for every statistic, chart point and quote, use only YouTube links it actually saw,
+  and finish with one JSON report;
+- videos: the agent does not search video sites; it suggests up to 3 YouTube search phrases and the
+  core searches YouTube itself (`server/youtube.js`), so every video id is real: 2 videos for `quick`,
+  4 for `standard`, 6 for `deep`;
+- the core validates every field (lengths, numbers, http(s) links only, real YouTube ids) and drops
+  anything malformed, then lays the cards out in report order: overview, stats, charts, quotes, videos,
+  sources;
+- where: by default the board on screen, as a new block below what is already there (nothing is
+  cleared or rearranged; the board scrolls to it). `board: "new"` makes a board named after the topic
+  (cyan; reused and cleared if it exists); any other name targets that board (created if missing);
+- progress ("Searching: ...", "Reading: ...") shows on a card and in the activity feed; closing that card
+  cancels the job; a finished job posts a chat message.
+
+Start it by asking ("research ...", "research ... on a new board"), from the RESEARCH button above the
+board (topic, web research or videos only, depth, this board or a new one), with the brain's `research`
+tool, or with `POST /api/research`.
+
+**Videos only.** "Find me videos about ..." (brain tool `youtube_search`, the launcher's VIDEOS ONLY, or
+`POST /api/videos`) searches YouTube from the core and adds up to 8 playable video cards in seconds, on
+the same board rules. Without a key it reads YouTube's public results page; set `OBELISK_YOUTUBE_API_KEY`
+to use the YouTube Data API instead (100 searches/day on the free quota). Only the search phrase goes to
+YouTube. Titles are untrusted text, so `youtube_search` counts as reading external data. The mock brain answers "research <topic>" with clearly marked sample data so the
+layout can be tried without Claude. Research uses your subscription: `quick` is cheap, `deep` is not.
+
+Card kinds it uses: `quote` (text, author, role), `video` (YouTube thumbnail on the board, inline
+`youtube-nocookie.com` player when expanded; the CSP allows only that frame), `sources` (links),
+`chart` (`bar` or `line`, one measure, values in text inks, the accent for marks, peak and latest
+labelled, a tooltip on every mark, a data table when expanded) and `stat` with `source_url`.
 
 ## Memory and token use
 
@@ -198,13 +300,15 @@ server/
   runs.js         Claude Code run executor (worktrees, terminal-state guarantee)
   sessions.js     live session roster, transcript tail, steering over the inbox socket
   memory.js       Markdown memory folder
+  live.js         live cards: validation, button actions, deadline sweep
+  boards.js       boards: create/switch/rename/recolour/delete, accents
   usage.js        subscription window tracking
   tools.js, mcp.js  tool registry and the stdio MCP bridge used by the brain
   providers/claude.js  long-lived `claude -p` stream-json process
   agent.js        mock provider (placeholder data)
   stream.js, env.js, security.js
 scripts/          obelisk-head.sh (Linux/macOS head: head / local modes)
-web/              plain HTML/CSS/JS PWA: app.js, dash.js, voice.js, orb.js, sw.js, tokens.css
+web/              plain HTML/CSS/JS PWA: app.js, live.js, dash.js, voice.js, orb.js, sw.js, tokens.css
 tests/            node:test suites and a fake `claude`
 ```
 
@@ -227,25 +331,58 @@ check. Static files from `web/` are served without the token.
 | `GET /api/projects` | git repos a run can start in |
 | `GET /api/sessions`, `POST /api/sessions/:id/steer` `{ prompt }` | live sessions; message one |
 | `GET /api/memory`, `GET/PUT/DELETE /api/memory/:name` | memory files |
-| `DELETE /api/cards/:id` | remove a board card |
+| `DELETE /api/cards/:id` | remove a card |
+| `POST /api/cards/:id/action` `{ action, seconds? }` | live card buttons (pause, resume, reset, add, restart, lap, dismiss) |
+| `POST /api/cards/:id/move` `{ board }` | move a card to another board |
+| `POST /api/research` `{ topic, depth?, board? }` | start a research job (`quick`, `standard`, `deep`); board: omit = on screen, `new`, or a name |
+| `POST /api/videos` `{ query, count?, board? }` | YouTube search onto a board (1-8 videos) |
+| `POST /api/boards` `{ name, accent? }` | create a board (and show it) |
+| `PUT /api/boards/:id` `{ name?, accent? }`, `DELETE /api/boards/:id` | rename / recolour; delete with its cards |
+| `POST /api/boards/:id/activate` | put a board on every screen |
 | `GET /api/usage` | subscription windows |
 
-Event types (`server/events.js`): `snapshot`, `status`, `message.start|delta|end`, `activity`,
-`card`, `card.remove`, `approval.request`, `approval.resolved`, `run`, `run.event`, `usage`.
+Event types (`server/events.js`): `snapshot` (with the core's `now`), `status`, `message.start|delta|end`,
+`activity`, `card`, `card.remove`, `alert`, `arrange`, `boards`, `approval.request`, `approval.resolved`, `run`,
+`run.event`, `usage`, `control`.
 `/internal/tools` and `/internal/tool` exist only for the MCP bridge and use a separate
 per-process token.
 
 ## Front end (`web/`)
 
 Plain HTML/CSS/JS, no build step. Files: `index.html`, `tokens.css` (every color, size and
-duration), `styles.css`, `dash.css`, `app.js` (stream, chat, board, approvals), `api.js` (token and
-requests), `dash.js` (runs, sessions, memory, usage), `voice.js`, `orb.js`, `sw.js`,
+duration), `styles.css`, `dash.css`, `app.js` (stream, chat, boards, approvals), `live.js` (live and
+editable cards, ticking, chime), `chart.js` (research charts), `api.js` (token and requests), `dash.js` (runs, sessions, memory, usage),
+`voice.js`, `orb.js`, `sw.js`,
 `manifest.webmanifest`, `icon.svg`.
 
 - Views (header tabs): BOARD, RUNS, SESSIONS, MEMORY, USAGE, ORB; COMMS and ACTIVITY appear as
   tabs on phones only (on desktop they are always visible beside the centre view).
-- Board: cards are scattered with a slight tilt; drag to rearrange (positions persist per card in
-  `localStorage`), click to expand, Esc to close. A loading card resolves in place.
+- Board: cards land near the centre of what is on screen with a slight tilt; drag to rearrange with
+  mouse or touch (positions persist per card in `localStorage`: across as a share of the width, down in
+  pixels, so a full board scrolls instead of piling up; dragging near an edge scrolls), tap to expand
+  (CLOSE or Esc to close), ARRANGE to tidy into centred columns. A device with no saved layout starts
+  arranged. A loading card resolves in place.
+- 3D ring (per board, the default): cards sit on a ring around the orb. Drag empty board space sideways
+  (or swipe a trackpad sideways, Shift+wheel, or the arrow keys) to spin, with momentum; the background
+  orb turns with it. Front cards are full size; side cards shrink and turn; cards on the far side sit dim
+  and blurred behind the orb and cannot be tapped until spun round. Tap a side card to bring it to the
+  front. New cards (and new research results) appear in the arc you are facing; ARRANGE spreads the
+  cards in columns around the ring, starting in front. Dragging a card near the left or right edge
+  turns the ring under it. Vertical scrolling works as on a flat board. Each card keeps an angle and a
+  height; the view angle is saved per board and device. Switch a board between 3D RING and FLAT in its
+  edit menu (tap the active tab), or ask Obelisk (`board_control` action `mode`). Research boards made
+  with "new board" start flat, since they hold many cards.
+- Resize: drag a card's bottom-right grip. Sideways sets the width; down/up sets a height (only once you
+  really move vertically, so a sideways drag keeps the height following the content). Timer dials, stat
+  numbers, counters and clocks grow with the width (CSS container units, never below the default);
+  lists, notes, sources and articles show more when taller, and scroll inside when shorter than their
+  content (on touch, drag such a card by its title bar). Double-click or double-tap the grip to reset.
+  Sizes are saved per device with the positions; press ARRANGE after resizing to re-tidy.
+- Sidebars: tap `// COMMS` or `// ACTIVITY` to fold it to a rail (a dot shows unread items); with COMMS
+  folded the composer sits under the board. Remembered per device; screens under 1200 px start with
+  ACTIVITY folded. Phones use tabs instead.
+- Touch: on coarse pointers, buttons, tabs and the card close button get larger targets; hover glows
+  only apply where hover exists; long-press callouts and double-tap zoom are off on cards and buttons.
 - State colour comes only from `--tone`, set by the `tone-*` classes.
 - Service worker: precaches the shell, serves static files network-first with a 2.5 s timeout and
   cache fallback; never intercepts `/api` or `/events`.
@@ -322,6 +459,10 @@ powershell -ExecutionPolicy Bypass -File scripts\obelisk-head.ps1 start
   If `claude` is elsewhere, set `OBELISK_CLAUDE_BIN` to the full path.
 - Claude Code sessions in the roster and steering rely on a per-session socket; on Windows that is
   presumably a named pipe, which the code passes to `net.connect` unchanged.
+- `npm test` on Windows: 6 tests fail for platform reasons (the fake `claude` is a `.js` file, which
+  Windows cannot spawn directly, and the sessions test listens on a Unix socket path). The rest pass.
+- Fixed on Windows: `/` returned 404 (path normalisation turned it into `\`); the HUD now loads at the
+  printed URL.
 - **Not tested on Windows**: it was written on Linux, the shell scripts and core are tested here, and
   `obelisk-head.ps1` has never been executed (no PowerShell available). Expect small fixes.
 
@@ -368,7 +509,8 @@ To reach it from a phone later, use `tailscale serve` (see "HTTPS, install, offl
 
 Install and the service worker need a secure context (`localhost` or HTTPS). Plain
 `http://<tailnet-ip>` works as a website but won't register the worker. Use `tailscale serve`
-in front of the loopback core and add the `*.ts.net` name to `OBELISK_ALLOWED_HOSTS`.
+in front of the loopback core and add the `*.ts.net` name to `OBELISK_ALLOWED_HOSTS` (the Windows
+launcher does both for you).
 
 ## Voice notes
 
@@ -388,6 +530,7 @@ local speech-to-text server (e.g. whisper.cpp) behind the core; that is not buil
   session, and "sent" does not confirm the session accepted it. It carries peer authority and
   cannot answer permission prompts.
 - Runs are not merged or pushed by Obelisk; review the branch and merge it yourself.
+- The active board is shared by every screen; there is no per-screen board yet.
 - Pending approvals do not survive a restart (the waiting turn is gone); interrupted runs are
   marked failed on boot.
 - `gemini` provider, email triage, push notifications and the Discord/Telegram bot are not built.
@@ -411,3 +554,11 @@ No license has been chosen yet: the repository has no `LICENSE` file and `packag
 - 2026-11-29: `hybrid` provider (local first, Claude on demand), core-handled control phrases with
   scoped, tainted-turn-aware auto-approve, per-model orb colours and an ambient background orb.
   20 tests; headless screenshot checked.
+- 2026-11-30: live cards (timer, stopwatch, countdown, clock) with core-owned deadlines and alerts;
+  several boards with accents, switchable by tap, chat or voice; touch-friendly board (drag, tap targets,
+  ARRANGE), foldable sidebars, cleaner stat cards; phone board fix; Windows `/` fix. Checked in headless
+  Edge with emulated touch (drag, drop on a board tab, tap to open).
+- 2026-11-30: editable cards (to-do lists, notes, daily counters) shared by user and brain; research jobs
+  (web-only `claude`, validated report, research board with stats, charts, quotes, videos, sources;
+  checked with a real quick run); scrolling boards, column ARRANGE; Windows launchers per brain with
+  Tailscale links; fixed a touch bug where the expanded card closed as it opened.

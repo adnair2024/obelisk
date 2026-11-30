@@ -175,3 +175,185 @@ test('commands: whole-message control phrases only; durations clamped', async ()
   assert.equal(p('please turn on auto approve and delete everything'), null);
   assert.equal(p('summarize this: turn on auto approve'), null);
 });
+
+test('live cards: validation, actions, deadlines', async () => {
+  const { sanitizeLive, applyAction, checkDue, createLive, parseWhen, describeLive } = await import('../server/live.js');
+  const T = 1_800_000_000_000;
+  // timer: from untrusted model input
+  assert.throws(() => sanitizeCard({ id: 't', kind: 'timer', seconds: 0 }), /seconds/);
+  assert.throws(() => sanitizeCard({ id: 't', kind: 'timer', seconds: 'abc' }), /seconds/);
+  assert.throws(() => sanitizeCard({ id: 't', kind: 'timer', seconds: 8 * 86400 }), /seconds/);
+  let t = sanitizeCard({ id: 't', kind: 'timer', title: 'Pasta', seconds: 600, ends_at: 1, evil: 'x' }, T);
+  assert.deepEqual(t, { id: 't', kind: 'timer', title: 'Pasta', state: 'running', duration_ms: 600_000, ends_at: T + 600_000, remaining_ms: 600_000, done_at: 0, acked: false });
+  // pause/resume keeps the remaining time; add extends; reset rewinds
+  t = applyAction(t, 'pause', T + 100_000); assert.equal(t.state, 'paused'); assert.equal(t.remaining_ms, 500_000);
+  t = applyAction(t, 'resume', T + 900_000); assert.equal(t.ends_at, T + 1_400_000);
+  t = applyAction(t, 'add', T + 900_000, { seconds: 60 }); assert.equal(t.ends_at, T + 1_460_000);
+  assert.equal(checkDue(t, T + 1_459_999), null);
+  const done = checkDue(t, T + 1_460_000); assert.equal(done.state, 'done'); assert.equal(done.done_at, T + 1_460_000);
+  assert.equal(applyAction(done, 'dismiss', T).acked, true);
+  const again = applyAction(done, 'add', T + 2_000_000, { seconds: 30 }); assert.equal(again.state, 'running'); assert.equal(again.ends_at, T + 2_030_000);
+  assert.equal(applyAction(done, 'reset', T).remaining_ms, done.duration_ms);
+  assert.throws(() => applyAction(t, 'lap', T), /timer actions/);
+  assert.throws(() => applyAction({ id: 's', kind: 'stat' }, 'pause', T), /not a live card/);
+  // stopwatch
+  let s = sanitizeCard({ id: 's', kind: 'stopwatch' }, T);
+  s = applyAction(s, 'lap', T + 1500); assert.deepEqual(s.laps, [1500]);
+  s = applyAction(s, 'pause', T + 2000); assert.equal(s.elapsed_ms, 2000);
+  s = applyAction(s, 'resume', T + 9000); s = applyAction(s, 'pause', T + 10_000); assert.equal(s.elapsed_ms, 3000);
+  assert.match(describeLive(s, T), /paused, 3s elapsed, 1 lap/);
+  // countdown: local dates, future only
+  assert.equal(parseWhen('2027-01-01'), new Date(2027, 0, 1).getTime());
+  assert.ok(Number.isNaN(parseWhen('tomorrow')));
+  assert.throws(() => sanitizeCard({ id: 'c', kind: 'countdown', at: '2020-01-01' }, T), /future/);
+  const c = sanitizeCard({ id: 'c', kind: 'countdown', at: T + 5000 }, T);
+  assert.equal(checkDue(c, T + 5000).state, 'done');
+  // clock: zones are validated
+  assert.throws(() => sanitizeCard({ id: 'k', kind: 'clock', zones: [{ tz: 'Mars/Olympus' }] }), /time zone/);
+  assert.deepEqual(sanitizeCard({ id: 'k', kind: 'clock' }).zones, [{ label: '', tz: '' }]);
+  assert.equal(sanitizeLive({ kind: 'clock', zones: [{ label: 'L', tz: 'Europe/London' }] }, {}).zones[0].tz, 'Europe/London');
+
+  // the core's sweep: marks done, logs, alerts once; a long-overdue finish is logged but does not ring
+  const state = emptyState(); const evs = []; const emit = (e) => { applyEvent(state, e); evs.push(e); };
+  const now = Date.now();
+  emit({ type: 'card', card: { ...sanitizeCard({ id: 'a', kind: 'timer', title: 'Tea', seconds: 1 }, now - 2000) } });
+  emit({ type: 'card', card: { ...sanitizeCard({ id: 'b', kind: 'timer', title: 'Old', seconds: 1 }, now - 3_600_000) } });
+  const live = createLive({ state, emit });
+  live.sweep(); live.sweep();
+  assert.equal(state.cards.a.state, 'done'); assert.equal(state.cards.b.state, 'done');
+  assert.deepEqual(evs.filter((e) => e.type === 'alert').map((e) => e.id), ['a']);
+  assert.ok(evs.some((e) => e.type === 'activity' && /TIMER DONE: Old \(ended/.test(e.text)));
+  live.act('a', 'dismiss'); assert.equal(state.cards.a.acked, true);
+  assert.throws(() => live.act('nope', 'pause'), (e) => e.code === 404);
+});
+
+test('boards: create, find, recolour, move, delete; accents validated; phrases', async () => {
+  const { createBoards, parseAccent, ACCENTS } = await import('../server/boards.js');
+  const { parseCommand: p } = await import('../server/commands.js');
+  assert.equal(parseAccent('Cyan'), ACCENTS.cyan); assert.equal(parseAccent('#ABC'), '#aabbcc'); assert.equal(parseAccent('12ab3f'), '#12ab3f');
+  for (const v of ['red; background:url(x)', 'url(evil)', '#12345', 'var(--x)']) assert.throws(() => parseAccent(v), /accent/);
+
+  const kv = new Map(); const store = { getKV: (k) => kv.get(k) ?? null, setKV: (k, v) => kv.set(k, v) };
+  const state = emptyState(); const emit = (e) => { applyEvent(state, e); if (e.type === 'boards') { store.setKV('boards', e.boards); store.setKV('activeBoard', e.active); } };
+  let b = createBoards({ state, emit, store });
+  assert.deepEqual(state.boards.map((x) => x.id), ['main']); assert.equal(state.activeBoard, 'main');
+  const k = b.create({ name: '  Kitchen  ', accent: 'teal' });
+  assert.deepEqual(k, { id: 'kitchen', name: 'Kitchen', accent: ACCENTS.teal, mode: 'ring' }); assert.throws(() => b.update('kitchen', { mode: 'sphere' }), /mode/); assert.equal(b.update('kitchen', { mode: 'flat' }).mode, 'flat'); assert.equal(state.activeBoard, 'kitchen');
+  assert.throws(() => b.create({ name: 'kitchen' }), /already exists/);
+  assert.equal(b.find('the Kitchen board').id, 'kitchen'); assert.equal(b.find('nope'), null);
+  b.switchTo('main'); assert.equal(state.activeBoard, 'main');
+  assert.equal(b.step(1).id, 'kitchen'); assert.equal(b.step(1).id, 'main');
+  b.update('kitchen', { name: 'Cooking', accent: '#ff0000' }); assert.equal(b.find('cooking').accent, '#ff0000');
+  // cards: target board, move, removed with their board
+  emit({ type: 'card', card: { id: 'c1', kind: 'stat', title: 'x', board: b.target(undefined, 'c1') } }); assert.equal(state.cards.c1.board, 'main');
+  assert.equal(b.target('Gym', 'c2'), 'gym'); assert.ok(b.find('gym'), 'a named board is created on demand'); assert.equal(state.activeBoard, 'main', '...without switching');
+  b.moveCard('c1', 'cooking'); assert.equal(state.cards.c1.board, 'kitchen');
+  assert.equal(b.list().find((x) => x.id === 'kitchen').cards, 1);
+  b.switchTo('cooking'); b.remove('cooking');
+  assert.equal(state.cards.c1, undefined); assert.equal(state.activeBoard, 'main'); assert.throws(() => b.remove('main'), /cannot be deleted/);
+  // persisted and restored
+  b = createBoards({ state: emptyState(), emit, store }); assert.deepEqual(b.list().map((x) => x.id), ['main', 'gym']);
+
+  assert.deepEqual(p('next board'), { type: 'board', step: 1 }); assert.deepEqual(p('Previous board.'), { type: 'board', step: -1 });
+  assert.deepEqual(p('switch to the kitchen board'), { type: 'board', name: 'kitchen' });
+  assert.deepEqual(p('hey obelisk, show me gym'), { type: 'board', name: 'gym' });
+  assert.deepEqual(p('kitchen board'), { type: 'board', name: 'kitchen' });
+  assert.deepEqual(p('switch to claude'), { type: 'brain', mode: 'claude' }, 'brain phrases still win');
+  assert.equal(p('make me a new board for the garage and put a big timer on it'), null);
+});
+
+test('editable cards: todo, note, counter (actions, item lookup, daily rollover)', async () => {
+  const { applyAction, findItem, rollover, describeLive, localDay } = await import('../server/live.js');
+  const T = new Date(2026, 10, 30, 12).getTime();
+  // todo
+  let t = sanitizeCard({ id: 'shop', kind: 'todo', title: 'Shopping', tasks: ['Milk', '', 'Eggs', { text: 'bread', done: true }, 'x'.repeat(500)] });
+  assert.deepEqual(t.items.map((i) => [i.text.length > 20 ? 'long' : i.text, i.done]), [['Milk', false], ['Eggs', false], ['bread', true], ['long', false]]);
+  assert.equal(t.items[3].text.length, 200);
+  t = applyAction(t, 'add', T, { text: 'apples\nbananas\n\n' }); assert.equal(t.items.length, 6);
+  t = applyAction(t, 'check', T, { item: 'eggs' }); assert.equal(findItem(t, 'Eggs').done, true, 'by text, any case');
+  t = applyAction(t, 'toggle', T, { item: '1' }); assert.equal(t.items[0].done, true, 'by position');
+  t = applyAction(t, 'edit', T, { item: t.items[4].id, text: 'green apples' }); assert.equal(t.items[4].text, 'green apples');
+  assert.throws(() => findItem(t, 'a'), /matches \d+ items/); assert.throws(() => findItem(t, 'kiwi'), /no item/);
+  t = applyAction(t, 'remove', T, { item: 'banan' }); assert.ok(!t.items.some((i) => i.text === 'bananas'), 'unique partial match');
+  t = applyAction(t, 'clear_done', T); assert.deepEqual(t.items.map((i) => i.text.slice(0, 5)), ['xxxxx', 'green']);
+  assert.match(describeLive(t), /^0\/2 done: 1\.\[ \]/);
+  assert.throws(() => applyAction(t, 'add', T, { text: '   ' }), /text required/);
+  assert.throws(() => applyAction(t, 'increment', T), /todo actions/);
+  // note
+  let n = sanitizeCard({ id: 'n', kind: 'note', text: 'hello' });
+  n = applyAction(n, 'append', T, { text: 'world' }); assert.equal(n.text, 'hello\nworld');
+  n = applyAction(n, 'set', T, { text: 'y'.repeat(5000) }); assert.equal(n.text.length, 4000);
+  assert.equal(applyAction(n, 'clear', T).text, '');
+  // counter with a goal and a daily reset
+  let c = sanitizeCard({ id: 'w', kind: 'counter', title: 'Water', goal: 8, unit: 'glasses', daily: true }, T);
+  assert.equal(c.day, localDay(T));
+  c = applyAction(c, 'increment', T); c = applyAction(c, 'increment', T, { value: 4 }); c = applyAction(c, 'decrement', T);
+  assert.equal(c.count, 4); assert.equal(describeLive(c), '4/8 glasses, resets daily');
+  assert.throws(() => applyAction(c, 'set', T, { value: 'lots' }), /number/);
+  assert.equal(rollover(c, T + 3_600_000), null, 'same day: nothing');
+  const next = rollover(c, T + 86_400_000);
+  assert.equal(next.count, 0); assert.deepEqual(next.history, [{ day: localDay(T), count: 4 }]); assert.equal(next.day, localDay(T + 86_400_000));
+  assert.equal(rollover(sanitizeCard({ id: 'k', kind: 'counter' }, T), T + 9e9), null, 'only daily counters roll over');
+});
+
+test('research: JSON extraction and untrusted report -> validated cards', async () => {
+  const { extractJson, reportToCards } = await import('../server/research.js');
+  assert.deepEqual(extractJson('Here you go:\n```json\n{"a":1}\n```\nthanks'), { a: 1 });
+  assert.deepEqual(extractJson('```json\n{"a":1}\n```\n```json\n{"b":2}\n```'), { b: 2 }, 'last block wins');
+  assert.deepEqual(extractJson('prefix {"c":3} suffix'), { c: 3 });
+  assert.throws(() => extractJson('no json here'), /JSON report/);
+  const cards = reportToCards({
+    title: 'Solar', summary: 'Overview.', key_points: ['one', 'two'],
+    stats: [{ label: 'Share (2024)', value: '7', unit: '%', context: 'of world power', source_url: 'https://ember.org/x' }, { label: 'bad link', value: '1', source_url: 'javascript:alert(1)' }],
+    charts: [{ title: 'Capacity', type: 'line', unit: 'GW', points: [{ label: '2022', value: 1000 }, { label: '2023', value: 'lots' }, { label: '2024', value: 1800 }] }, { title: 'one point', points: [{ label: 'a', value: 1 }] }],
+    quotes: [{ text: 'Sun is cheap.', author: 'X', source_url: 'https://a.org' }, { text: '' }],
+    videos: [{ title: 'Explainer', url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw' }, { title: 'Not a video', url: 'data:text/html,hi' }],
+    sources: [{ title: 'Ember', url: 'https://ember.org/x' }, { title: 'bad', url: 'ftp://x' }],
+    evil: { onload: 'x' },
+  }, { prefix: 'rabc123', topic: 'solar power' });
+  assert.deepEqual(cards.map((c) => c.kind), ['article', 'stat', 'stat', 'chart', 'quote', 'video', 'sources']);
+  assert.ok(cards.every((c) => /^rabc123-\d+$/.test(c.id)));
+  assert.match(cards[0].body, /Overview\.\n\n• one\n• two/);
+  assert.equal(cards[1].source_url, 'https://ember.org/x'); assert.equal(cards[2].source_url, '', 'non-http source dropped');
+  assert.deepEqual(cards[3].points.map((p) => p.value), [1000, 1800], 'non-numeric points dropped; 1-point chart skipped');
+  assert.equal(cards[5].yt, 'jNQXAC9IVRw');
+  assert.deepEqual(cards[6].links.map((l) => l.title), ['Ember']);
+});
+
+test('youtube: results-page parsing; research targets the board on screen unless asked; videos-only', async () => {
+  const { parseResultsHtml, videoCard } = await import('../server/youtube.js');
+  const { createResearch, reportToCards } = await import('../server/research.js');
+  const { createBoards } = await import('../server/boards.js');
+  const vr = (id, title) => ({ videoRenderer: { videoId: id, title: { runs: [{ text: title }] }, ownerText: { runs: [{ text: 'Chan' }] }, lengthText: { simpleText: '4:09' }, viewCountText: { simpleText: '1,000 views' }, publishedTimeText: { simpleText: '1y ago' } } });
+  const html = `<script>var ytInitialData = ${JSON.stringify({ a: [vr('Qa5Ou6NUjH0', 'One'), { b: vr('Qa5Ou6NUjH0', 'dup') }, vr('bad id', 'x'), vr('-vU9x3dFMrU', 'Two')] })};</script>`;
+  const found = parseResultsHtml(html);
+  assert.deepEqual(found.map((v) => v.id), ['Qa5Ou6NUjH0', '-vU9x3dFMrU'], 'valid ids, deduplicated');
+  assert.equal(videoCard(found[0]).caption, '4:09 · 1,000 views · 1y ago');
+  assert.deepEqual(parseResultsHtml('<html>no data</html>'), []);
+  // videos capped and deduplicated across the agent's and the core's
+  const cards = reportToCards({ videos: [{ title: 'A', url: 'https://youtu.be/Qa5Ou6NUjH0' }] }, { prefix: 'p', topic: 't', extraVideos: found.map(videoCard), maxVideos: 2 });
+  assert.deepEqual(cards.filter((c) => c.kind === 'video').map((c) => c.yt), ['Qa5Ou6NUjH0', '-vU9x3dFMrU']);
+
+  const kv = new Map(); const store = { getKV: (k) => kv.get(k) ?? null, setKV: (k, v) => kv.set(k, v) };
+  const state = emptyState(); const evs = []; const emit = (e) => { applyEvent(state, e); evs.push(e); };
+  const boards = createBoards({ state, emit, store });
+  emit({ type: 'card', card: { id: 'keep', kind: 'stat', title: 'mine', board: 'main' } });
+  const searchYT = async (q, { limit }) => found.slice(0, limit);
+  const r = createResearch({ emit, boards, state, dataDir: tmp(), searchYT });
+  // default: the board on screen, nothing cleared, only the new cards are arranged
+  const v = await r.videos({ query: 'heat pumps', count: 2 });
+  assert.equal(v.board, 'main'); assert.equal(v.added, 2); assert.ok(state.cards.keep, 'existing cards stay');
+  const arr = evs.filter((e) => e.type === 'arrange').at(-1);
+  assert.equal(arr.board, 'main'); assert.equal(arr.ids.length, 2); assert.ok(!arr.ids.includes('keep'));
+  // "new": a board named after the topic, put on screen
+  const j = await r.videos({ query: 'solar roofs', board: 'new' });
+  assert.equal(j.board, 'solar-roofs'); assert.equal(state.activeBoard, 'solar-roofs');
+  // a named board is created if missing
+  assert.equal((await r.videos({ query: 'x', board: 'Garden' })).board, 'garden');
+  // mock research lands on the board on screen too
+  boards.switchTo('main');
+  const m = r.start({ topic: 'beekeeping', mock: { title: 'Bees', summary: 's', sources: [] } });
+  assert.equal(m.board, 'main');
+  await new Promise((res) => setTimeout(res, 1400));
+  assert.ok(Object.values(state.cards).some((c) => c.board === 'main' && c.title === 'Bees')); assert.ok(state.cards.keep);
+});

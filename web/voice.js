@@ -125,5 +125,7 @@ export function createVoice({ mirror, canvas, micButtons, speakToggle, labelEl, 
     messageEnd(id) { const rest = sentenceBuf.get(id); sentenceBuf.delete(id); if (rest && shouldSpeak()) enqueue(rest); },
     setBusy(b) { thinking = b && !listening && !speaking; if (!b) expectSpeech = false; setState(); },
     stopSpeaking,
+    // a finished timer: spoken only when voice replies are on (the chime always plays)
+    announce(text) { if (synth && speakAlways) enqueue(text); },
   };
 }

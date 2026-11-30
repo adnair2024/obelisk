@@ -146,6 +146,8 @@ test('server e2e: claude provider -> MCP bridge -> card, approvals, persistence,
     await waitFor(() => events.filter((e) => e.type === 'status').at(-1)?.busy === false);
     assert.equal((await raw(port, { method: 'DELETE', path: '/api/cards/fake', headers: auth })).status, 200);
     await waitFor(() => events.some((e) => e.type === 'card.remove' && e.id === 'fake'));
+    const act = await raw(port, { method: 'POST', path: '/api/cards/nope/action', headers: auth, body: '{"action":"pause"}' });
+    assert.equal(act.status, 404, 'card actions are routed to the live-card module');
     await raw(port, { method: 'POST', path: '/api/message', headers: auth, body: JSON.stringify({ text: 'hello brain' }) });
     await waitFor(() => events.filter((e) => e.type === 'card' && e.card.id === 'fake').length >= 2);
     const text = events.filter((e) => e.type === 'message.delta').map((e) => e.text).join('');

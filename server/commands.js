@@ -20,5 +20,9 @@ export function parseCommand(text) {
   if (/^(?:use|switch to|go) claude(?: only| for everything)?$/.test(t)) return { type: 'brain', mode: 'claude' };
   if (/^(?:use|switch to|go) local(?: only| models? only)?$/.test(t)) return { type: 'brain', mode: 'local' };
   if (/^(?:use|switch to|go|back to) (?:hybrid|auto|local first|normal)(?: mode)?$/.test(t)) return { type: 'brain', mode: 'auto' };
+  // Boards. The core checks the name exists; an unknown name falls through to the model.
+  if ((m = /^(next|previous|prev|last) board$/.exec(t))) return { type: 'board', step: m[1] === 'next' ? 1 : -1 };
+  if ((m = /^(?:(?:switch|go|change|flip|move)(?: back)? to|back to|show(?: me)?|open) (?:the )?(.{1,40}?)(?: board)?$/.exec(t))) return { type: 'board', name: m[1] };
+  if ((m = /^(?:the )?((?:\S+ ){0,3}\S+) board$/.exec(t))) return { type: 'board', name: m[1] };
   return null;
 }

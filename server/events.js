@@ -9,26 +9,46 @@
 //   activity           { id, text, status }           status: running | done | error
 //   card               { card }                       upsert by card.id
 //   card.remove        { id }
+//   arrange            { board, ids? }                lay out those new cards below the board's others (or all); not kept in state
+//   alert              { id, text }                   a live card finished (not kept in state): ring, vibrate, speak
 //   approval.request   { id, action, detail }
 //   approval.resolved  { id, approved }
 //   run                { run }                        run summary upsert (hint: reconcile via /api/runs)
 //   run.event          { runId, seq, kind, text }     appended line of a run's log
 //   usage              { usage }                      subscription windows { five_hour, seven_day }
+//   boards             { boards: [{ id, name, accent }], active }   see boards.js
 //   control            { control }                    { hybrid, mode: auto|claude|local, auto_until: epoch ms or 0, active: claude|local|mock, model }
 //
-// Card: { id, kind, title, ...kind fields, placeholder? }
-//   kind: stat | bars | article | media | link | loading
+// Card: { id, kind, title, board?, ...kind fields, placeholder? }   board: a board id (default main)
+//   kind: stat | bars | article | media | link | loading | timer | stopwatch | countdown | clock
 //   stat    { value, unit?, caption? }
 //   bars    { items: [{ label, value }] }          value 0..1
 //   article { body, source? }
 //   media   { src, caption? }
 //   link    { href, summary? }
-//   loading {}
+//   loading { body? }                                 body: progress lines
+//   quote   { text, author?, role?, source_url? }
+//   video   { href, channel?, caption? }               YouTube links get yt (the video id): thumbnail + inline player
+//   sources { links: [{ title, href }] }
+//   chart   { chart: bar|line, points: [{ label, value }], unit?, caption?, source_url? }
+//   stat, article also take source_url
+//   live kinds (timer, stopwatch, countdown, clock): see live.js
 
-export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading'];
+import { LIVE_KINDS, sanitizeLive } from './live.js';
+
+export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading', 'quote', 'video', 'sources', 'chart', ...LIVE_KINDS];
+
+// A YouTube video id from any common link form, or ''.
+export function youtubeId(href) {
+  try {
+    const u = new URL(href); const h = u.hostname.replace(/^(www|m|music)\./, '');
+    const id = h === 'youtu.be' ? u.pathname.slice(1) : h === 'youtube.com' || h === 'youtube-nocookie.com' ? (u.searchParams.get('v') || /^\/(?:shorts|embed|live)\/([^/]+)/.exec(u.pathname)?.[1] || '') : '';
+    return /^[\w-]{11}$/.test(id) ? id : '';
+  } catch { return ''; }
+}
 
 export function emptyState() {
-  return { busy: false, messages: [], activity: [], cards: {}, approvals: {}, runs: {}, usage: {}, control: { hybrid: false, mode: 'auto', auto_until: 0, active: 'mock', model: '' } };
+  return { busy: false, messages: [], activity: [], cards: {}, boards: [], activeBoard: 'main', approvals: {}, runs: {}, usage: {}, control: { hybrid: false, mode: 'auto', auto_until: 0, active: 'mock', model: '' } };
 }
 
 // Reducer: keeps the state needed to build a snapshot for late joiners.
@@ -80,16 +100,20 @@ export function applyEvent(state, ev) {
     case 'control':
       state.control = ev.control;
       break;
+    case 'boards':
+      state.boards = ev.boards; state.activeBoard = ev.active;
+      break;
   }
 }
 
+// `now` lets clients correct for clock skew when ticking live cards.
 export function snapshotOf(state) {
-  return { type: 'snapshot', state: structuredClone(state) };
+  return { type: 'snapshot', state: structuredClone(state), now: Date.now() };
 }
 
 // Validate and clamp a card that came from an untrusted source (the model).
 // Throws on anything malformed; never passes unknown fields through.
-export function sanitizeCard(c) {
+export function sanitizeCard(c, now = Date.now()) {
   if (!c || typeof c !== 'object') throw new Error('card must be an object');
   if (!CARD_KINDS.includes(c.kind)) throw new Error(`kind must be one of ${CARD_KINDS.join(', ')}`);
   if (typeof c.id !== 'string' || !/^[\w.-]{1,64}$/.test(c.id)) throw new Error('id must be 1-64 chars of letters, digits, _ . -');
@@ -97,12 +121,27 @@ export function sanitizeCard(c) {
   const url = (v) => { try { const u = new URL(String(v)); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : ''; } catch { return ''; } };
   const out = { id: c.id, kind: c.kind, title: str(c.title, 80) };
   switch (c.kind) {
-    case 'stat': Object.assign(out, { value: str(c.value, 40), unit: str(c.unit, 20), caption: str(c.caption, 200) }); break;
+    case 'stat': Object.assign(out, { value: str(c.value, 40), unit: str(c.unit, 20), caption: str(c.caption, 200), source_url: url(c.source_url) }); break;
     case 'bars':
       if (!Array.isArray(c.items)) throw new Error('bars needs items: [{label, value 0..1}]');
       out.items = c.items.slice(0, 12).map((i) => ({ label: str(i?.label, 40), value: Math.min(1, Math.max(0, Number(i?.value) || 0)) }));
       break;
-    case 'article': Object.assign(out, { body: str(c.body, 4000), source: str(c.source, 80) }); break;
+    case 'article': Object.assign(out, { body: str(c.body, 4000), source: str(c.source, 80), source_url: url(c.source_url) }); break;
+    case 'quote':
+      if (!str(c.text, 1).trim()) throw new Error('quote needs text');
+      Object.assign(out, { text: str(c.text, 600), author: str(c.author, 80), role: str(c.role, 100), source_url: url(c.source_url) }); break;
+    case 'video': {
+      const href = url(c.href); if (!href) throw new Error('video needs an http(s) href');
+      Object.assign(out, { href, yt: youtubeId(href), channel: str(c.channel, 80), caption: str(c.caption, 200) }); break;
+    }
+    case 'sources':
+      out.links = (Array.isArray(c.links) ? c.links : []).map((l) => ({ title: str(l?.title, 120), href: url(l?.href) })).filter((l) => l.href).slice(0, 16);
+      break;
+    case 'chart': {
+      const points = (Array.isArray(c.points) ? c.points : []).map((p) => ({ label: str(p?.label, 32), value: Number(p?.value) })).filter((p) => Number.isFinite(p.value)).slice(0, 24);
+      if (points.length < 2) throw new Error('chart needs at least 2 points with numeric values');
+      Object.assign(out, { chart: c.chart === 'line' ? 'line' : 'bar', points, unit: str(c.unit, 16), caption: str(c.caption, 240), source_url: url(c.source_url) }); break;
+    }
     case 'media': {
       const src = url(c.src); if (!src) throw new Error('media needs an http(s) src');
       Object.assign(out, { src, caption: str(c.caption, 200) }); break;
@@ -111,7 +150,8 @@ export function sanitizeCard(c) {
       const href = url(c.href); if (!href) throw new Error('link needs an http(s) href');
       Object.assign(out, { href, summary: str(c.summary, 300) }); break;
     }
-    default: break; // loading
+    case 'loading': out.body = str(c.body, 600); break;
+    default: sanitizeLive(c, out, now);
   }
   return out;
 }

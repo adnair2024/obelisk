@@ -18,6 +18,9 @@ import { createMemory } from './memory.js';
 import { createUsage } from './usage.js';
 import { createRunExecutor } from './runs.js';
 import { createTools } from './tools.js';
+import { createLive } from './live.js';
+import { createBoards } from './boards.js';
+import { createResearch } from './research.js';
 import { createApi, readJson } from './api.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,9 +57,12 @@ function persist(ev) {
     case 'card': store.saveCard(ev.card); break;
     case 'card.remove': store.removeCard(ev.id); break;
     case 'activity': store.saveActivity(ev); break;
+    case 'boards': store.setKV('boards', ev.boards); store.setKV('activeBoard', ev.active); break;
   }
 }
 function emit(ev) {
+  // a card stays on its board when replaced; a new one lands on the board on screen
+  if (ev.type === 'card' && !ev.card.board) ev = { ...ev, card: { ...ev.card, board: state.cards[ev.card.id]?.board || state.activeBoard || 'main' } };
   applyEvent(state, ev);
   try { persist(ev); } catch (err) { console.error('persist failed:', err.message); }
   const frame = `data: ${JSON.stringify(ev)}\n\n`;
@@ -100,12 +106,16 @@ const runs = createRunExecutor({
   timeoutMs: Number(process.env.OBELISK_RUN_TIMEOUT_MIN || 30) * 60_000,
   tools: process.env.OBELISK_RUN_TOOLS ? process.env.OBELISK_RUN_TOOLS.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
 });
-const rawTools = createTools({ memory, runs, store, usage, emit });
+const live = createLive({ state, emit });
+live.start(); // marks anything that ended while the core was off, then watches deadlines
+const boards = createBoards({ state, emit, store });
+const research = createResearch({ emit, boards, state, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_RESEARCH_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_RESEARCH_TIMEOUT_MIN || 15) * 60_000 });
+const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, cards: () => state.cards });
 
 // --- taint: has this turn read anything an outsider could have written? ------------------
 // Auto-approve is refused for the rest of a turn once it has. Only tools that return nothing
 // external (or only our own data) leave a turn clean.
-const CLEAN_TOOLS = new Set(['show_card', 'remove_card', 'usage', 'list_projects', 'memory_remember', 'ask_claude']);
+const CLEAN_TOOLS = new Set(['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'usage', 'list_projects', 'memory_remember', 'ask_claude']);
 let turnTaint = { tainted: false };
 const tools = {
   definitions: () => rawTools.definitions(),
@@ -114,13 +124,13 @@ const tools = {
 
 // --- provider --------------------------------------------------------------
 const providers = {
-  mock: () => createMockProvider(),
+  mock: () => createMockProvider({ research }),
   claude: () => createClaudeProvider({ internalUrl: `http://127.0.0.1:${PORT}`, internalToken, dataDir, usage }),
   local: () => makeLocal(),
   hybrid: () => createHybridProvider({ local: makeLocal(HYBRID_TOOLS), claude: providers.claude(), getMode: () => brainMode, onBrain: setActive }),
 };
 // A small model does better with fewer tools; the rest is reached by escalating to Claude.
-const HYBRID_TOOLS = ['show_card', 'remove_card', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
+const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
 function makeLocal(defaultAllow) {
   const env = process.env.OBELISK_LOCAL_TOOLS;
   return createLocalProvider({
@@ -142,10 +152,12 @@ function runTurn(text, { voice = false } = {}) {
   queue = queue.then(async () => {
     emit({ type: 'status', busy: true });
     turnTaint = { tainted: false };
-    const cmd = parseCommand(text);
+    let cmd = parseCommand(text);
+    if (cmd?.type === 'board' && cmd.name && !boards.find(cmd.name)) cmd = null; // not a board we have: the model decides what was meant
     if (cmd) { // handled by the core itself; no model sees it
       const say = (t) => { const mid = randomUUID(); emit({ type: 'message.start', id: mid, role: 'assistant' }); emit({ type: 'message.delta', id: mid, text: t }); emit({ type: 'message.end', id: mid }); };
-      if (cmd.type === 'auto') { setAuto(cmd.ms); say(cmd.ms ? `Auto-approve is on for ${Math.round(cmd.ms / 60_000)} minutes: only coding runs, only when this conversation has read nothing external, at most ${AUTO_CAP}. Say "turn off auto approve" to stop.` : 'Auto-approve is off.'); }
+      if (cmd.type === 'board') { const b = cmd.step ? boards.step(cmd.step) : boards.switchTo(cmd.name); say(`${b.name} board.`); }
+      else if (cmd.type === 'auto') { setAuto(cmd.ms); say(cmd.ms ? `Auto-approve is on for ${Math.round(cmd.ms / 60_000)} minutes: only coding runs, only when this conversation has read nothing external, at most ${AUTO_CAP}. Say "turn off auto approve" to stop.` : 'Auto-approve is off.'); }
       else if (provider.name !== 'hybrid') say('That needs the hybrid brain (npm run start:hybrid).');
       else { setBrain(cmd.mode); say({ auto: 'Local first, Claude when needed.', claude: 'Everything goes to Claude now.', local: 'Local only: I will not use Claude.' }[cmd.mode]); }
       emit({ type: 'status', busy: false }); return;
@@ -156,7 +168,7 @@ function runTurn(text, { voice = false } = {}) {
   });
 }
 
-const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control });
+const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research });
 
 // --- http ------------------------------------------------------------------
 function json(res, code, body) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); }
@@ -165,7 +177,7 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 async function serveStatic(req, res) {
   let path;
   try { path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)); } catch { return json(res, 400, { error: 'bad path' }); }
-  const file = join(WEB_DIR, path === '/' ? 'index.html' : path);
+  const file = join(WEB_DIR, path === '/' || path === sep ? 'index.html' : path); // normalize() turns '/' into '\' on Windows
   if (file !== WEB_DIR && !file.startsWith(WEB_DIR + sep)) return json(res, 403, { error: 'forbidden' });
   try {
     const data = await readFile(file);
@@ -233,7 +245,7 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
-  runs.shutdown(); provider.close?.();
+  runs.shutdown(); research.shutdown(); provider.close?.();
   server.close(); store.close(); process.exit(0);
 }
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
