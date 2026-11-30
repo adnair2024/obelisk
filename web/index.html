@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#05070c">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Obelisk</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/dash.css">
+</head>
+<body>
+  <div id="app" data-view="board">
+    <header id="bar">
+      <div class="brand"><span class="mark"></span>OBELISK</div>
+      <div id="usage-pill" class="pill small" hidden></div>
+      <div id="conn" class="pill tone-busy" role="status">CONNECTING</div>
+      <nav id="tabs" aria-label="Views">
+        <button data-view="board" class="on">BOARD</button>
+        <button data-view="chat" class="phone-only">COMMS</button>
+        <button data-view="activity" class="phone-only">ACTIVITY</button>
+        <button data-view="runs">RUNS</button>
+        <button data-view="sessions">SESSIONS</button>
+        <button data-view="memory">MEMORY</button>
+        <button data-view="usage">USAGE</button>
+        <button data-view="orb">ORB</button>
+      </nav>
+    </header>
+
+    <div id="approvals" aria-live="assertive"></div>
+
+    <main>
+      <section id="chat-panel" class="panel">
+        <h2 class="panel-label">// COMMS</h2>
+        <div id="messages"></div>
+      </section>
+
+      <form id="composer" autocomplete="off">
+        <button type="button" id="mic" class="mic" aria-label="Speak">MIC</button>
+        <textarea id="input" rows="1" placeholder="Message Obelisk" enterkeyhint="send" aria-label="Message"></textarea>
+        <button type="submit" id="send">SEND</button>
+      </form>
+
+      <section id="board-panel" class="panel center">
+        <h2 class="panel-label">// BOARD</h2>
+        <div id="board"></div>
+        <p id="board-empty">NO CARDS YET. ASK SOMETHING.</p>
+      </section>
+
+      <section id="runs-panel" class="panel center">
+        <h2 class="panel-label">// RUNS  (Claude Code, isolated git worktrees)</h2>
+        <div class="scroll">
+          <form id="run-form">
+            <select id="run-project" aria-label="Project"></select>
+            <textarea id="run-prompt" rows="2" placeholder="Describe the task for a Claude Code run" aria-label="Task"></textarea>
+            <button type="submit" id="run-start" class="btn">START RUN</button>
+          </form>
+          <p id="run-error" class="empty err" hidden></p>
+          <div id="run-detail" hidden></div>
+          <div id="runs-list"></div>
+        </div>
+      </section>
+
+      <section id="sessions-panel" class="panel center">
+        <h2 class="panel-label">// SESSIONS  (live Claude Code on this machine)</h2>
+        <div class="scroll">
+          <div id="sessions-list"></div>
+          <h3 class="sub-label">RECENT STEERS</h3>
+          <div id="steers-list"></div>
+        </div>
+      </section>
+
+      <section id="memory-panel" class="panel center">
+        <h2 class="panel-label">// MEMORY  (plain Markdown, yours to edit)</h2>
+        <div class="scroll memory-grid">
+          <div>
+            <form id="memory-new"><input id="memory-newname" placeholder="new-note.md" autocomplete="off" maxlength="80" aria-label="New file name"><button class="btn small" type="submit">NEW</button></form>
+            <div id="memory-files"></div>
+          </div>
+          <div id="memory-editor" hidden>
+            <div class="detail-head"><span id="memory-name"></span><span><button id="memory-save" class="btn small" type="button">SAVE</button> <button id="memory-delete" class="btn small deny" type="button">DELETE</button></span></div>
+            <textarea id="memory-text" spellcheck="false" aria-label="Memory file contents"></textarea>
+            <p id="memory-status" class="empty"></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="usage-panel" class="panel center">
+        <h2 class="panel-label">// USAGE  (subscription windows)</h2>
+        <div class="scroll"><div id="usage-body"></div></div>
+      </section>
+
+      <section id="orb-panel" class="panel center tone-idle">
+        <h2 class="panel-label">// ORB</h2>
+        <canvas id="orb-canvas"></canvas>
+        <div id="orb-hud">
+          <div id="orb-state">IDLE</div>
+          <div id="orb-transcript"></div>
+          <p id="orb-hint" class="empty" hidden></p>
+          <div class="orb-actions">
+            <button type="button" id="orb-mic" class="mic big">TAP TO SPEAK</button>
+            <button type="button" id="orb-speak" class="btn small"></button>
+          </div>
+        </div>
+      </section>
+
+      <aside id="activity-panel" class="panel">
+        <h2 class="panel-label">// ACTIVITY</h2>
+        <ul id="activity"></ul>
+      </aside>
+    </main>
+  </div>
+
+  <div id="focus" hidden><div id="focus-stage"></div></div>
+
+  <form id="gate" hidden>
+    <label for="gate-token">ACCESS TOKEN</label>
+    <p id="gate-msg">Paste the token printed by the server, or open its URL.</p>
+    <input id="gate-token" type="password" autocomplete="off" spellcheck="false">
+    <button type="submit">CONNECT</button>
+  </form>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

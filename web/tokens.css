@@ -1,0 +1,50 @@
+/* All colors, sizes and durations live here. State color comes from --tone only,
+   set by the tone-* classes below. Do not add a second mechanism. */
+:root {
+  --bg: #05070c;
+  --bg-raise: #090d15;
+  --ink: #d9dde4;
+  --ink-dim: #818a99;
+  --ink-faint: #4a5260;
+
+  --accent: #c9973f;   /* muted amber */
+  --busy: #dcb64f;     /* slightly yellower */
+  --ok: #8fa86a;       /* muted green */
+  --error: #c4614b;    /* muted red */
+
+  --tone: var(--accent);
+  --line-alpha: 34%;
+  --glow-alpha: 16%;
+
+  --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  --fs-label: 10px;
+  --fs-body: 13px;
+  --fs-stat: 40px;
+  --tracking: 0.14em;
+
+  --card-w: 248px;
+  --bracket: 11px;
+  --pad: 14px;
+  --radius: 2px;
+  --col-chat: 340px;
+  --col-act: 270px;
+  --perspective: 1400px;
+  --tilt-x: 2.2deg;
+  --tilt-y: 2.6deg;
+  --tilt-z: 1.6deg;
+
+  --t-fast: 140ms;
+  --t-med: 260ms;
+  --t-enter: 560ms;
+  --stagger: 80ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.tone-idle  { --tone: var(--accent); }
+.tone-busy  { --tone: var(--busy); }
+.tone-ok    { --tone: var(--ok); }
+.tone-error { --tone: var(--error); }
+
+@media (max-width: 760px) {
+  :root { --card-w: 164px; --fs-stat: 30px; --pad: 10px; --tilt-x: 1.4deg; --tilt-y: 1.6deg; }
+}
