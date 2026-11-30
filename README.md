@@ -1,1 +1,251 @@
-# obelisk
+# Obelisk
+
+A personal AI assistant: one always-on core, many thin clients. The main client is a
+HUD-style PWA (phone and desktop); a Discord/Telegram bot and a TUI come later. Runs on a
+homelab box, reachable over the tailnet only.
+
+## What it does
+
+- **Chat + board.** Streaming chat; the agent puts results on a scattered HUD board of cards
+  (stat, bars, article, media, link). Drag to rearrange, click to expand.
+- **Claude Code runs.** Launch coding tasks from the UI or by asking. Each run executes in its
+  own git worktree and branch (never your main checkout), with a tool allowlist and no
+  `--dangerously-skip-permissions`. Live log, diff view, cancel. Always ends in a terminal state.
+- **Sessions.** See every live Claude Code session on the machine (status, last message) and
+  send a message into one.
+- **Memory.** A folder of plain Markdown files you can read and edit; the assistant can read
+  them and append to `agent-notes.md` only.
+- **Usage.** The subscription's 5-hour and 7-day windows, from the CLI's own rate-limit events.
+- **Voice + orb.** Tap to speak, replies spoken back; a particle orb reacts to the state.
+- **Installable and offline-capable shell** (service worker), state that survives restarts
+  (SQLite), approvals for anything that acts on the world.
+
+## Run
+
+```
+npm start          # core; mock agent unless .env sets OBELISK_PROVIDER=claude
+npm run start:claude   # core with the real Claude brain on your login
+npm run dev        # same, with --watch
+npm test           # unit + integration tests (use a fake `claude`, spend nothing)
+
+```
+
+Requires Node 22.13+ (uses the built-in `node:sqlite`; zero npm dependencies). The server
+prints a URL with the token in the hash. Set `OBELISK_TOKEN` to keep it stable.
+
+| Env var | Default | Notes |
+|---|---|---|
+| `OBELISK_TOKEN` | random per run | required on every `/api` and `/events` request |
+| `OBELISK_HOST` / `OBELISK_PORT` | `127.0.0.1` / `8787` | keep loopback; expose only via the tailnet |
+| `OBELISK_ALLOWED_HOSTS` | none | extra `Host` values accepted, comma-separated (your tailnet name) |
+| `OBELISK_PROVIDER` | `mock` | `mock` or `claude`. `gemini` is not implemented yet |
+| `OBELISK_CLAUDE_MODEL` | `sonnet` | model for the brain |
+| `OBELISK_DATA_DIR` | `./data` | SQLite db, memory files, run worktrees (git-ignored) |
+| `OBELISK_PROJECTS_ROOT` | parent of this repo | runs may start in git repos directly under it |
+| `OBELISK_RUN_TOOLS` | Read, Glob, Grep, Edit, Write, a few read-only git/test Bash patterns | comma-separated allowlist for runs |
+| `OBELISK_RUN_MODEL` / `OBELISK_RUN_TIMEOUT_MIN` | CLI default / `30` | |
+| `OBELISK_CLAUDE_CONFIG_DIRS` | `~/.claude` | extra config roots to scan for sessions (`:`-separated) |
+| `OBELISK_CLAUDE_BIN` | `claude` | path to the CLI (tests point this at a fake) |
+
+## Prerequisites and first run
+
+- **Node 22.13+** (`package.json` `engines`). There is nothing to `npm install`: the project has no
+  dependencies (it uses the built-in `node:sqlite`).
+- **git**: Claude Code runs use `git worktree`, so projects must be git repositories.
+- **The `claude` CLI, logged in**: needed for `OBELISK_PROVIDER=claude` and for coding runs. Run
+  `claude` once in a terminal to log in. Not needed for the mock agent or the tests.
+
+First run: `npm start`, then open the URL it prints (`http://127.0.0.1:8787/#token=...`). The page
+reads the token from the hash, keeps it in `localStorage`, and removes it from the address bar; if
+no token is stored (or it is rejected) it shows a token prompt. With `OBELISK_TOKEN` unset the token
+is random per run, so the URL changes on every restart. `npm start`, `npm run dev` and
+`npm run start:claude` load a `.env` in the repo root if one exists (`--env-file-if-exists`).
+
+## Provider modes
+
+Chosen with `OBELISK_PROVIDER` (default `mock`). Each provider declares its capabilities and
+implements `handle(text, { emit, requestApproval, voice })`.
+
+- **`mock`** (`server/agent.js`): placeholder demo data, no login or network. A loading card
+  resolves into a stat card; a message containing "send", "delete" or "push" triggers a placeholder
+  approval so you can try the approve/deny flow.
+- **`claude`** (`server/providers/claude.js`): one long-lived `claude -p` process on your Claude
+  login, with no built-in tools. It acts only through the `obelisk` MCP tools: `show_card`,
+  `remove_card`, `memory_list`, `memory_read`, `memory_search`, `memory_remember`, `list_runs`,
+  `get_run`, `list_projects`, `start_run` (needs approval), `list_sessions`, `steer_session` (needs
+  approval) and `usage`. Model: `OBELISK_CLAUDE_MODEL` (default `sonnet`).
+- **`gemini`**: not implemented. Setting it exits with an error listing the available providers.
+
+To add a provider: create `server/providers/<name>.js` exporting a factory that returns
+`{ name, handle }`, and register it in the selector in `server/index.js`.
+
+## Security model
+
+- Binds to `127.0.0.1`. Every `/api` and `/events` request needs the token (constant-time compare,
+  header only, never a URL).
+- **Web boundary** (`server/security.js`): the `Host` header is checked on every request (blocks
+  DNS rebinding) and `Origin` on every state-changing request. No CORS headers are sent. Serving
+  over `tailscale serve` means adding your `*.ts.net` name to `OBELISK_ALLOWED_HOSTS`.
+- **Billing:** every Claude child gets an environment with all `ANTHROPIC_*` and `CLAUDE_CODE_*`
+  variables removed (`server/env.js`), so it can never silently use an API key. A startup note
+  appears if such a variable is set.
+- **The brain has no built-in tools** (`--tools ""`). Its only abilities are the `obelisk` MCP
+  tools, which call the core over loopback with a per-process token. `start_run` and
+  `steer_session` wait for your tap in the UI. Everything it reads (memory, run logs, session
+  text, web or email) is treated as untrusted data.
+- The UI renders agent content with `textContent` only, limits URLs to http(s), and sets a strict CSP.
+- Runs are not isolated from your machine beyond the worktree and tool allowlist: the allowlist
+  includes `npm test`, which executes the project's own test script.
+
+## Architecture
+
+```
+server/
+  index.js        HTTP + SSE, auth, state, approvals, wiring
+  api.js          REST routes (runs, sessions, memory, usage, message, approve)
+  events.js       event schema + reducer + card validation (the core/client contract)
+  store.js        SQLite: runs, run events, HUD state, steers, kv (write before announce)
+  runs.js         Claude Code run executor (worktrees, terminal-state guarantee)
+  sessions.js     live session roster, transcript tail, steering over the inbox socket
+  memory.js       Markdown memory folder
+  usage.js        subscription window tracking
+  tools.js, mcp.js  tool registry and the stdio MCP bridge used by the brain
+  providers/claude.js  long-lived `claude -p` stream-json process
+  agent.js        mock provider (placeholder data)
+  stream.js, env.js, security.js
+scripts/          obelisk-head.sh (Linux/macOS head: head / local modes)
+web/              plain HTML/CSS/JS PWA: app.js, dash.js, voice.js, orb.js, sw.js, tokens.css
+tests/            node:test suites and a fake `claude`
+```
+
+Events, not text: the server emits structured events; the DB is the source of truth and
+clients reconcile against `/api/runs` rather than trusting the stream.
+
+## HTTP API
+
+All of these need `Authorization: Bearer <token>`, and every request must pass the `Host`/`Origin`
+check. Static files from `web/` are served without the token.
+
+| Route | Purpose |
+|---|---|
+| `GET /events` | SSE stream; the first event is a `snapshot` |
+| `POST /api/message` `{ text, voice? }` | send input to the agent |
+| `POST /api/approve` `{ id, approved }` | answer a pending approval |
+| `GET /api/runs`, `POST /api/runs` `{ project, prompt }` | list / start Claude Code runs |
+| `GET /api/runs/:id[?after=seq]` | a run and its log |
+| `POST /api/runs/:id/cancel`, `GET /api/runs/:id/diff` | cancel; diff of the run's worktree |
+| `GET /api/projects` | git repos a run can start in |
+| `GET /api/sessions`, `POST /api/sessions/:id/steer` `{ prompt }` | live sessions; message one |
+| `GET /api/memory`, `GET/PUT/DELETE /api/memory/:name` | memory files |
+| `GET /api/usage` | subscription windows |
+
+Event types (`server/events.js`): `snapshot`, `status`, `message.start|delta|end`, `activity`,
+`card`, `card.remove`, `approval.request`, `approval.resolved`, `run`, `run.event`, `usage`.
+`/internal/tools` and `/internal/tool` exist only for the MCP bridge and use a separate
+per-process token.
+
+## Front end (`web/`)
+
+Plain HTML/CSS/JS, no build step. Files: `index.html`, `tokens.css` (every color, size and
+duration), `styles.css`, `dash.css`, `app.js` (stream, chat, board, approvals), `api.js` (token and
+requests), `dash.js` (runs, sessions, memory, usage), `voice.js`, `orb.js`, `sw.js`,
+`manifest.webmanifest`, `icon.svg`.
+
+- Views (header tabs): BOARD, RUNS, SESSIONS, MEMORY, USAGE, ORB; COMMS and ACTIVITY appear as
+  tabs on phones only (on desktop they are always visible beside the centre view).
+- Board: cards are scattered with a slight tilt; drag to rearrange (positions persist per card in
+  `localStorage`), click to expand, Esc to close. A loading card resolves in place.
+- State colour comes only from `--tone`, set by the `tone-*` classes.
+- Service worker: precaches the shell, serves static files network-first with a 2.5 s timeout and
+  cache fallback; never intercepts `/api` or `/events`.
+
+## Data on disk
+
+Under `OBELISK_DATA_DIR` (default `./data`, git-ignored): `obelisk.db` (SQLite, with `-wal`/`-shm`
+files), `memory/` (Markdown), `worktrees/` (one per run, named `<project>-<run id prefix>` on
+branch `obelisk/run-<run id prefix>`) and `brain/` (the Claude brain's working directory). Worktrees
+are kept for review; remove one with `git -C <project> worktree remove <path>`. The head script keeps
+its own files in `~/.config/obelisk-head/`.
+
+## Testing
+
+`npm test` runs `node --test tests/`:
+
+- `tests/unit.test.js`: environment scrub, stream parsing, SQLite store, Host/Origin gate, memory,
+  card validation, event reducer, session roster and steering (against a fake socket).
+- `tests/integration.test.js`: the run executor against throwaway git repos (success, stall,
+  failure, timeout, cancel, concurrency) and a full server end to end with the Claude provider
+  through the MCP bridge, including approvals, persistence across a restart, and the web boundary.
+- `tests/fixtures/fake-claude.js` stands in for the CLI (selected with `OBELISK_CLAUDE_BIN`), so
+  the suite spends no subscription usage and needs no login.
+
+## The head (`scripts/obelisk-head.sh`)
+
+Turns a spare machine into a dedicated Obelisk screen. Written for a 2012 MacBook Pro running
+Ubuntu (also works on macOS).
+
+```
+scripts/obelisk-head.sh setup     # pick a mode, enter URL/token
+scripts/obelisk-head.sh start     # open the HUD in its own full-screen browser window
+scripts/obelisk-head.sh install   # start at login; `uninstall` removes it
+scripts/obelisk-head.sh mode local|head, status, stop
+```
+
+- **head mode:** the machine is only a screen for your homelab core (`https://<box>.<tailnet>.ts.net`).
+  Needs a browser and nothing else. Add the URL's host to `OBELISK_ALLOWED_HOSTS` on the core.
+- **local mode:** the machine runs the core and the brain itself. Clone this repo on it; needs
+  Node 22.13+ (`node -v`) and a logged-in `claude` CLI, or the `mock` provider. It opens
+  `http://127.0.0.1:8787`, which is a secure context, so the service worker, install and speech
+  work without any HTTPS setup.
+
+On Linux, `install` writes an XDG autostart entry for the window and, in local mode, a systemd
+user service (`obelisk-core`) that restarts the core on failure. The token is kept in a 0600 file
+under `~/.config/obelisk-head/` (macOS: Keychain). Browser preference: Chrome, Chromium, Brave,
+Edge, then Zen/Firefox in `--kiosk` mode (Firefox-family browsers have no app-window mode). Pick a
+browser in `setup`, e.g. `zen-browser` or `flatpak run app.zen_browser.zen`. Notes for Ubuntu:
+
+- Speech recognition needs Google Chrome (deb) or Edge. Snap Chromium and Firefox-family browsers
+  (Zen included) lack it; typing and spoken replies still work.
+- `--kiosk` is the standard Firefox flag; it has not been confirmed on Zen specifically.
+- A snap-packaged browser can't use the script's separate profile folder, so the script falls back
+  to the browser's default profile there.
+- The script was tested on Linux (real core start/stop, generated autostart entry and a
+  `systemd-analyze`-verified unit, browser launch in dry-run). It has not been run on the 2012
+  MacBook itself or on macOS.
+
+## HTTPS, install, offline
+
+Install and the service worker need a secure context (`localhost` or HTTPS). Plain
+`http://<tailnet-ip>` works as a website but won't register the worker. Use `tailscale serve`
+in front of the loopback core and add the `*.ts.net` name to `OBELISK_ALLOWED_HOSTS`.
+
+## Voice notes
+
+Speech recognition is the browser's. In Chromium it streams audio to the browser vendor's
+speech service, and Brave disables it (typing and spoken replies still work). Not needed for
+anything else. Needs a secure context off localhost.
+
+## Known limits
+
+- Steering writes one JSON line to a session's inbox socket, following the format used by the
+  reference project. It is unit-tested against a fake socket, **not** verified against a live
+  session, and "sent" does not confirm the session accepted it. It carries peer authority and
+  cannot answer permission prompts.
+- Runs are not merged or pushed by Obelisk; review the branch and merge it yourself.
+- Pending approvals do not survive a restart (the waiting turn is gone); interrupted runs are
+  marked failed on boot.
+- `gemini` provider, email triage, push notifications and the Discord/Telegram bot are not built.
+- Idle `claude` brain process starts lazily and its context resets when the server restarts
+  (chat history is kept in the UI, not replayed to the model).
+
+## License
+
+No license has been chosen yet: the repository has no `LICENSE` file and `package.json` has no
+`license` field. Until one is added, all rights are reserved by default.
+
+## Progress log
+
+- 2026-11-29: repo initialised; core, HUD, service worker.
+- 2026-11-29: persistence (SQLite), Host/Origin gate, runs pipeline, sessions watch/steer,
+  memory, usage windows, MCP tool bridge, Claude provider, orb + voice. 15 automated tests;
+  checked with a real `claude` smoke test and headless-browser screenshots.
