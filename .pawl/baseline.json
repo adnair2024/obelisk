@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "createdAt": "2026-11-30T00:07:22.845Z",
+  "controls": [
+    {
+      "kind": "header",
+      "id": "header:X-Content-Type-Options",
+      "file": "server/index.js",
+      "lang": "js",
+      "header": "X-Content-Type-Options"
+    }
+  ],
+  "unparsed": []
+}
