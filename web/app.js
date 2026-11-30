@@ -1,7 +1,7 @@
 // Obelisk HUD client. Renders the event stream; never runs tools.
 // Everything from the agent is untrusted: only textContent and validated URLs.
 
-import { request, auth, getToken, setToken, clearToken, consumeHashToken } from './api.js';
+import { request, auth, getToken, setToken, consumeHashToken } from './api.js';
 import * as dash from './dash.js';
 import { createVoice } from './voice.js';
 import { createOrb } from './orb.js';
@@ -27,7 +27,7 @@ const rng = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const extLink = (href, cls, text) => { const a = el('a', cls, text); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
-// "SOURCE · example.com" under a card whose content came from the web
+// "SOURCE Â· example.com" under a card whose content came from the web
 function sourceLink(u) { const href = u ? safeUrl(u) : null; return href ? extLink(href, 'src-link', `SOURCE \u00b7 ${hostOf(href)} \u2197`) : null; }
 
 const app = $('#app'), board = $('#board'), messagesEl = $('#messages'), activityEl = $('#activity');
@@ -857,6 +857,7 @@ function handle(ev) {
 
 // ---- transport: SSE over fetch (keeps the token in a header, not a URL) ----
 let running = false;
+let wake = null; // ends the 401 back-off early when a new token is entered
 async function connect() {
   if (running) return;
   running = true;
@@ -870,10 +871,14 @@ async function connect() {
       setConn('connecting');
       const res = await fetch('/events', { headers: auth(), signal: ac.signal });
       if (res.status === 401) {
-        clearInterval(watchdog); clearToken();
-        running = false; return showGate('Token rejected. Try again.');
+        // Keep the saved token: a 401 usually means a core with a different token is running
+        // for now. Ask, but keep retrying, so the device reconnects by itself when the right core is back.
+        clearInterval(watchdog);
+        showGate('Token rejected. If the core restarted with a different token, enter it; otherwise this reconnects by itself.');
+        await new Promise((r) => { wake = r; setTimeout(r, 15000); }); wake = null; continue;
       }
       if (!res.ok) throw new Error(String(res.status));
+      gate.hidden = true;
       setConn('live'); delay = 1000;
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = '';
@@ -939,7 +944,7 @@ function showGate(msg) { if (msg) $('#gate-msg').textContent = msg; gate.hidden 
 gate.addEventListener('submit', (e) => {
   e.preventDefault();
   const v = $('#gate-token').value.trim(); if (!v) return;
-  setToken(v); $('#gate-token').value = ''; gate.hidden = true; connect();
+  setToken(v); $('#gate-token').value = ''; gate.hidden = true; wake?.(); connect();
 });
 
 // ---- go --------------------------------------------------------------
