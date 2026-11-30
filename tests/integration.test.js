@@ -238,3 +238,33 @@ test('hybrid: local first; escalates on ask_claude, on request, and when the ser
   server.close(); server.closeAllConnections(); mode = 'auto'; await h.handle('down?', ctx()); assert.equal(asked.at(-1), 'down?', 'unreachable local falls back, visibly');
   mode = 'local'; await assert.rejects(h.handle('down', ctx()), /could not reach/);
 });
+
+test('files over HTTP: upload, read back as JSON, limits, auth, survives a restart, deleted with its card', async () => {
+  const port = await freePort(); const dataDir = tmp();
+  const env = { OBELISK_PORT: String(port), OBELISK_TOKEN: 'tok', OBELISK_PROVIDER: 'mock', OBELISK_DATA_DIR: dataDir };
+  let srv = bootServer(env); await waitUp(port);
+  const host = `127.0.0.1:${port}`, auth = { authorization: 'Bearer tok', host };
+  const up = (name, body, headers = auth) => raw(port, { method: 'POST', path: `/api/files?name=${encodeURIComponent(name)}`, headers: { ...headers, 'content-type': 'application/octet-stream', 'content-length': String(Buffer.byteLength(body)) }, body });
+  try {
+    const r = await up('todo.md', '# Todo\n- ship it\n');
+    assert.equal(r.status, 201, r.body);
+    const card = JSON.parse(r.body).card;
+    assert.equal(card.kind, 'file'); assert.equal(card.summary, 'Todo'); assert.equal(card.board, 'main');
+    const got = await raw(port, { path: `/api/files/${card.id}`, headers: auth });
+    assert.equal(got.status, 200); assert.match(got.body, /^\{/, 'contents come back inside JSON, never as a page');
+    assert.equal(JSON.parse(got.body).text, '# Todo\n- ship it\n');
+    assert.equal((await up('x.md', 'hi', { host })).status, 401, 'needs the token');
+    assert.equal((await up('x.md', 'hi', { ...auth, origin: 'https://evil.example' })).status, 403, 'cross-origin upload refused');
+    assert.equal((await up('a.bin', '\u0000\u0001')).status, 400);
+    assert.equal((await up('big.txt', 'z'.repeat(1024 * 1024 + 10))).status, 413);
+    assert.equal((await raw(port, { path: '/api/files/..%2F..%2Fobelisk.db', headers: auth })).status, 404);
+    assert.ok(existsSync(join(dataDir, 'files', card.id)));
+
+    await srv.stop(); srv = bootServer(env); await waitUp(port);
+    assert.equal(JSON.parse((await raw(port, { path: `/api/files/${card.id}`, headers: auth })).body).text, '# Todo\n- ship it\n', 'kept across a restart');
+
+    assert.equal((await raw(port, { method: 'DELETE', path: `/api/cards/${card.id}`, headers: auth })).status, 200);
+    assert.equal((await raw(port, { path: `/api/files/${card.id}`, headers: auth })).status, 404);
+    assert.ok(!existsSync(join(dataDir, 'files', card.id)), 'the file goes with its card');
+  } finally { await srv.stop(); }
+});

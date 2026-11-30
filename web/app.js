@@ -253,6 +253,170 @@ rmenu.addEventListener('submit', async (e) => {
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && !rmenu.hidden) closeResearch(); });
 addEventListener('pointerdown', (e) => { if (!rmenu.hidden && !rmenu.contains(e.target) && e.target.id !== 'research-open') closeResearch(); });
 
+// ---- files: text files on a board, and lines from each file to the cards that use it ----
+// A file card is made by an upload only. A card is linked to a file when its `uses` lists the
+// file (solid line: it was made from it) or its text names the file (dashed: it mentions it).
+const MAX_FILE = 1024 * 1024; // matches server/files.js
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs = {}) => { const n = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n || 0} B`);
+
+// A page with a folded corner and the extension on it; colour from the file type (tokens.css).
+function fileIcon(card) {
+  const s = svgEl('svg', { viewBox: '0 0 40 48', class: 'file-icon', 'aria-hidden': 'true' });
+  s.append(svgEl('path', { class: 'fi-page', d: 'M5 2h21l11 11v31a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z' }), svgEl('path', { class: 'fi-fold', d: 'M26 2v11h11' }));
+  const t = svgEl('text', { class: 'fi-ext', x: '20', y: '36' }); t.textContent = String(card.ext || 'txt').slice(0, 4).toUpperCase();
+  s.append(t);
+  return s;
+}
+
+// Full view: the whole file as plain text (JSON pretty-printed), with a download button.
+const fileText = new Map(); // card id -> Promise<text>, while the card exists
+const SHOW_CHARS = 200_000;
+function renderFileFull(card, body) {
+  const pre = el('pre', 'file-full', 'Loading…');
+  const dl = el('button', 'btn small', 'DOWNLOAD'); dl.type = 'button'; dl.disabled = true;
+  const bar = el('div', 'file-actions'); bar.append(dl);
+  body.append(pre, bar);
+  if (!fileText.has(card.id)) fileText.set(card.id, request('GET', `/api/files/${encodeURIComponent(card.id)}`).then((d) => String(d.text ?? '')));
+  fileText.get(card.id).then((text) => {
+    let shown = text;
+    if (card.ftype === 'json') { try { shown = JSON.stringify(JSON.parse(text), null, 2); } catch { /* show as is */ } }
+    pre.textContent = shown.length > SHOW_CHARS ? `${shown.slice(0, SHOW_CHARS)}\n\n[showing the first ${SHOW_CHARS.toLocaleString()} characters; download for the rest]` : shown;
+    dl.disabled = false;
+    dl.onclick = () => { // a text/plain blob saved under the file's name: never opened as a page
+      const a = el('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = card.name || 'file.txt';
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+  }).catch((err) => { fileText.delete(card.id); pre.textContent = `Could not load the file: ${err.message}`; });
+}
+
+// Searchable text of a card, for "does it name this file?".
+const textOf = (c) => [c.title, c.value, c.caption, c.body, c.summary, c.text, c.source, c.author, c.unit,
+  ...(c.items || []).map((i) => i?.label ?? i?.text), ...(c.links || []).map((l) => l?.title), ...(c.points || []).map((p) => p?.label)]
+  .filter((v) => v != null && v !== '').join('\n').toLowerCase();
+// [{ from: file id, to: card id, how: uses | mentions }] among these cards
+function fileLinks(list) {
+  const fileCards = list.filter((c) => c.kind === 'file'); if (!fileCards.length) return [];
+  const out = [];
+  for (const c of list) {
+    if (c.kind === 'file') continue;
+    let text = null;
+    for (const f of fileCards) {
+      if (Array.isArray(c.uses) && c.uses.includes(f.id)) out.push({ from: f.id, to: c.id, how: 'uses' });
+      else if (String(f.name || '').length >= 3 && (text ??= textOf(c)).includes(String(f.name).toLowerCase())) out.push({ from: f.id, to: c.id, how: 'mentions' });
+    }
+  }
+  return out;
+}
+// In a card's full view: the cards made from this file, or the files this card uses. Tap to open.
+function linkedList(card) {
+  const edges = fileLinks([...cards.values()].map((c) => c.data)).filter((e) => e.from === card.id || e.to === card.id);
+  if (!edges.length) return null;
+  const box = el('div', 'file-links');
+  box.append(el('div', 'file-links-label', card.kind === 'file' ? 'USED BY' : 'FILES'));
+  for (const e of edges) {
+    const other = cards.get(e.from === card.id ? e.to : e.from)?.data; if (!other) continue;
+    const b = el('button', `file-link ${e.how}`, other.title || other.kind); b.type = 'button';
+    b.title = e.how === 'uses' ? 'Made from this file' : 'Mentions this file';
+    b.addEventListener('click', () => openFocus(other.id));
+    box.append(b);
+  }
+  return box;
+}
+
+// The lines: one SVG behind the cards, in board (scroll) coordinates, redrawn on the next frame
+// whenever a card moves, and every frame for `ms` while something animates.
+const linkLayer = svgEl('svg', { id: 'links', 'aria-hidden': 'true' });
+board.prepend(linkLayer);
+let linkFrame = 0, linkUntil = 0, hotId = null;
+function scheduleLinks(ms = 0) {
+  linkUntil = Math.max(linkUntil, performance.now() + ms);
+  if (!linkFrame) linkFrame = requestAnimationFrame(drawLinks);
+}
+// Where the line from a box's centre towards (tx, ty) leaves the box.
+function exitPoint(b, tx, ty) {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2, dx = tx - cx, dy = ty - cy;
+  const s = Math.min(dx ? Math.abs(b.w / 2 / dx) : Infinity, dy ? Math.abs(b.h / 2 / dy) : Infinity);
+  return { x: cx + dx * s, y: cy + dy * s, s };
+}
+function drawLinks() {
+  linkFrame = 0;
+  const vis = [...cards.values()].filter((c) => !c.el.hidden);
+  const edges = fileLinks(vis.map((c) => c.data));
+  const parts = [];
+  if (edges.length) {
+    const br = board.getBoundingClientRect(), boxes = new Map();
+    const box = (id) => {
+      if (!boxes.has(id)) { const r = cards.get(id).el.getBoundingClientRect(); boxes.set(id, { x: r.left - br.left + board.scrollLeft, y: r.top - br.top + board.scrollTop, w: r.width, h: r.height }); }
+      return boxes.get(id);
+    };
+    for (const e of edges) {
+      const f = cards.get(e.from), t = cards.get(e.to), a = box(e.from), b = box(e.to);
+      const p = exitPoint(a, b.x + b.w / 2, b.y + b.h / 2), q = exitPoint(b, a.x + a.w / 2, a.y + a.h / 2);
+      if (p.s >= 1 || q.s >= 1) continue; // overlapping cards: nothing to draw between them
+      const dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy) || 1, bow = Math.min(60, len * 0.12);
+      const mx = (p.x + q.x) / 2 - (dy / len) * bow, my = (p.y + q.y) / 2 + (dx / len) * bow; // a gentle curve
+      const cls = `link ${e.how}${hotId && (hotId === e.from || hotId === e.to) ? ' hot' : ''}${f.el.classList.contains('behind') || t.el.classList.contains('behind') ? ' dim' : ''}`;
+      const g = svgEl('g', { class: cls, 'data-ftype': f.data.ftype || 'text' });
+      g.append(svgEl('path', { d: `M${p.x.toFixed(1)} ${p.y.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${q.x.toFixed(1)} ${q.y.toFixed(1)}` }),
+        svgEl('circle', { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: '3.5' }), svgEl('circle', { cx: q.x.toFixed(1), cy: q.y.toFixed(1), r: '3.5' }));
+      parts.push(g);
+    }
+  }
+  linkLayer.replaceChildren(...parts);
+  if (performance.now() < linkUntil) linkFrame = requestAnimationFrame(drawLinks);
+}
+// Anything that animates a card (arrange, hover tilt, entry) keeps the lines following it.
+board.addEventListener('transitionrun', () => scheduleLinks(700));
+board.addEventListener('animationstart', () => scheduleLinks(900));
+board.addEventListener('load', () => scheduleLinks(), true); // an image changed a card's height
+board.addEventListener('scroll', () => scheduleLinks(), { passive: true });
+// Hovering a card lights up its lines.
+board.addEventListener('pointerover', (e) => { const id = e.target.closest?.('.card')?.dataset.id || null; if (id !== hotId) { hotId = id; scheduleLinks(); } });
+board.addEventListener('pointerleave', () => { if (hotId) { hotId = null; scheduleLinks(); } });
+
+// Upload: the FILE button, or drop files anywhere on the board panel (they land where dropped).
+const fileInput = $('#file-input'), boardPanel = $('#board-panel');
+$('#file-open').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => { uploadFiles([...fileInput.files]); fileInput.value = ''; });
+async function uploadFiles(list, at = null) {
+  let k = 0;
+  for (const f of list) {
+    const id = `upload-${Date.now()}-${k}`;
+    if (f.size > MAX_FILE) { upsertActivity({ id, text: `${f.name}: files can be at most 1 MB`, status: 'error' }); continue; }
+    upsertActivity({ id, text: `Adding ${f.name}`, status: 'running' });
+    try {
+      const res = await fetch(`/api/files?name=${encodeURIComponent(f.name)}&board=${encodeURIComponent(activeBoard)}`, { method: 'POST', headers: { ...auth(), 'content-type': 'application/octet-stream' }, body: f });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      upsertActivity({ id, text: `Added ${f.name}`, status: 'done' });
+      const c = cards.get(data.card?.id);
+      if (c && at && !c.el.hidden) { // put it where it was dropped (fanned out a little for several files)
+        setPos(c, clamp(at.x - c.el.offsetWidth / 2 + k * 24, 0, Math.max(0, board.clientWidth - c.el.offsetWidth)), Math.max(0, at.y - 30 + k * 24));
+        savePos(); applyPos(c);
+      }
+      k++;
+    } catch (err) { upsertActivity({ id, text: `${f.name}: ${err.message}`, status: 'error' }); }
+  }
+}
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+let dropDepth = 0;
+const endDrop = () => { dropDepth = 0; boardPanel.classList.remove('file-over'); };
+boardPanel.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dropDepth++; boardPanel.classList.add('file-over'); });
+boardPanel.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+boardPanel.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dropDepth <= 0) endDrop(); });
+boardPanel.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); endDrop();
+  const r = board.getBoundingClientRect();
+  const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  uploadFiles([...e.dataTransfer.files], inside ? { x: e.clientX - r.left, y: e.clientY - r.top + board.scrollTop } : null);
+});
+// A file dropped anywhere else must not make the browser navigate away from the HUD.
+addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', (e) => { if (hasFiles(e)) { e.preventDefault(); endDrop(); } });
+
 // ---- cards -----------------------------------------------------------
 const cards = new Map();            // id -> { el, data }
 const POS_KEY = 'obelisk.pos';
@@ -270,6 +434,7 @@ const cardAction = (id, action, opts) => request('POST', `/api/cards/${encodeURI
 
 function fillCard(node, card, full = false) {
   node.dataset.kind = card.kind;
+  if (card.kind === 'file') node.dataset.ftype = card.ftype || 'text'; else delete node.dataset.ftype;
   node.classList.remove('tone-idle', 'tone-ok', 'tone-error', 'ringing', 'paused'); delete node.dataset.tone;
   node.classList.toggle('tone-busy', card.kind === 'loading');
   tickers.delete(node);
@@ -370,6 +535,15 @@ function fillCard(node, card, full = false) {
       body.append(el('div', 'sk'), el('div', 'sk'), el('div', 'sk'));
       if (card.body) body.append(el('div', 'loading-steps', card.body));
       break;
+    case 'file': {
+      const top = el('div', 'file-top'), meta = el('div', 'file-meta');
+      meta.append(el('div', 'file-info', `${String(card.ftype || 'text').toUpperCase()} · ${fmtSize(card.size)} · ${card.lines || 0} line${card.lines === 1 ? '' : 's'}`));
+      if (card.summary) meta.append(el('div', 'file-sum', card.summary));
+      top.append(fileIcon(card), meta); body.append(top);
+      if (full) renderFileFull(card, body);
+      else if (card.preview) body.append(el('pre', 'file-preview', String(card.preview).split('\n').slice(0, 6).join('\n')));
+      break;
+    }
     default: {
       const act = (action, opts) => { if (action) return cardAction(card.id, action, opts); redraw(card.id); return Promise.resolve(); };
       const live = LIVE_KINDS.has(card.kind) && renderLive(card, body, act, full);
@@ -377,6 +551,7 @@ function fillCard(node, card, full = false) {
       else body.append(el('div', 'caption', 'Unsupported card kind.'));
     }
   }
+  if (full) { const rel = linkedList(card); if (rel) body.append(rel); }
   const x = el('button', 'card-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Remove card');
   x.addEventListener('click', (e) => { e.stopPropagation(); request('DELETE', `/api/cards/${encodeURIComponent(card.id)}`).catch(() => {}); });
   head.append(x);
@@ -394,6 +569,7 @@ function fillCard(node, card, full = false) {
 // the top }. Width follows the screen; height does not, so a full board scrolls instead of piling up.
 function applyPos(c) {
   const p = positions[c.data.id]; if (!p) return;
+  scheduleLinks();
   applySize(c.el, p);
   if (p.py == null) p.py = (p.y || 0) * Math.max(0, board.clientHeight - c.el.offsetHeight); // older saved format
   if (isRing()) {
@@ -423,6 +599,7 @@ const norm = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const angleAt = (c, left) => yaw + Math.asin(clamp((left + c.el.offsetWidth / 2 - board.clientWidth / 2) / ringR(), -1, 1));
 function ringPlace(c) {
   if (c.el.classList.contains('dragging')) return;
+  scheduleLinks();
   const p = positions[c.data.id], R = ringR(), al = norm(p.a - yaw), cos = Math.cos(al), sin = Math.sin(al);
   const s = c.el.style;
   s.left = `${board.clientWidth / 2 + R * sin - c.el.offsetWidth / 2}px`;
@@ -565,6 +742,7 @@ function upsertCard(card) {
   if (!isNew && !LIVE_KINDS.has(card.kind)) { c.el.classList.remove('resolved'); void c.el.offsetWidth; c.el.classList.add('resolved'); }
   if (focusedId === card.id) renderFocus();
   syncArrange();
+  scheduleLinks(900); // its entry animation moves it; a new card may also be a new link end
 }
 // One clock for every live card on screen. While a finished timer is unacknowledged
 // (and for at most a minute), chime every few seconds on this screen.
@@ -659,6 +837,7 @@ function showBoard(fresh) {
   if (fresh && vis.length > 1) requestAnimationFrame(arrange);
   if (focusedId && cards.get(focusedId)?.el.hidden) closeFocus();
   syncArrange();
+  scheduleLinks(900);
 }
 
 // re-draw one card (board and expanded view) from the data we already have
@@ -669,7 +848,8 @@ function redraw(id) {
 }
 
 function removeCard(id) {
-  cards.get(id)?.el.remove(); cards.delete(id); delete positions[id]; savePos(); syncArrange();
+  cards.get(id)?.el.remove(); cards.delete(id); delete positions[id]; savePos(); syncArrange(); scheduleLinks();
+  fileText.delete(id);
   if (focusedId === id) closeFocus();
 }
 
@@ -702,6 +882,7 @@ function moveDrag(cx, cy) {
   const dx = cx - drag.x, dy = cy - drag.y + (board.scrollTop - drag.scroll);
   drag.node.style.left = `${clamp(drag.left + dx, 0, Math.max(0, board.clientWidth - drag.node.offsetWidth))}px`;
   drag.node.style.top = `${clamp(drag.top + dy, 0, Math.max(board.clientHeight, board.scrollHeight) - drag.node.offsetHeight + 60)}px`;
+  scheduleLinks();
 }
 board.addEventListener('pointermove', (e) => {
   if (!drag) return;
@@ -761,7 +942,7 @@ board.addEventListener('pointermove', (e) => {
   if (rs.hadH || Math.abs(dy) > 8) {
     node.style.height = `${Math.max(MIN_H, rs.h + dy)}px`; node.classList.add('sized'); rs.sizedH = true;
   }
-  fitBody(node);
+  fitBody(node); scheduleLinks();
 });
 const endResize = () => {
   if (!rs?.active) return;

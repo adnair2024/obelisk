@@ -358,3 +358,69 @@ test('youtube: results-page parsing; research targets the board on screen unless
   await new Promise((res) => setTimeout(res, 1400));
   assert.ok(Object.values(state.cards).some((c) => c.board === 'main' && c.title === 'Bees')); assert.ok(state.cards.keep);
 });
+
+test('files: text-only uploads, summaries, lookup, removal; brain tools and uses links', async () => {
+  const { createFiles, decodeText, describeText, cleanFileName, FILE_ID } = await import('../server/files.js');
+  const { createBoards } = await import('../server/boards.js');
+  const { existsSync, readdirSync } = await import('node:fs');
+  // decoding: text in, binary and bad UTF-8 out; BOM dropped
+  assert.equal(decodeText(Buffer.from('\uFEFFhi')), 'hi');
+  assert.throws(() => decodeText(Buffer.from([0x68, 0x00, 0x69])), /text files/);
+  assert.throws(() => decodeText(Buffer.from([0xff, 0xfe, 0xfd])), /text files/);
+  assert.equal(cleanFileName('C:\\x\\..\\notes\u0007.md'), 'notes.md');
+  assert.equal(cleanFileName('../../etc/passwd'), 'passwd');
+  // summaries
+  assert.equal(describeText('{"a":1,"b":[2]}', 'json').summary, 'object \u00b7 2 keys: a, b');
+  assert.match(describeText('{"a":1}', 'json').preview, /\n {2}"a": 1\n/);
+  assert.equal(describeText('[1,2,3]', 'json').summary, 'array \u00b7 3 items');
+  assert.equal(describeText('{oops', 'json').summary, 'not valid JSON');
+  assert.equal(describeText('intro\n## Plan for Q3 ##\nmore', 'markdown').summary, 'Plan for Q3');
+  assert.equal(describeText('name,age,city\nann,3,x\nbo,4,y\n', 'csv').summary, '2 rows \u00b7 3 columns: name, age, city');
+  assert.equal(describeText('a\nb\nc', 'text').lines, 3); assert.equal(describeText('a\nb\n', 'text').lines, 2); assert.equal(describeText('', 'text').lines, 0);
+  assert.ok(describeText('x'.repeat(5000), 'text').preview.length <= 700);
+
+  // the module: upload -> card + bytes on disk; read by id or name; removal deletes; orphans cleaned at start
+  const dataDir = tmp(); const kv = new Map(); const store = { getKV: (k) => kv.get(k) ?? null, setKV: (k, v) => kv.set(k, v) };
+  const state = emptyState(); const events = [];
+  let files = null;
+  const emit = (e) => { if (e.type === 'card.remove' && state.cards[e.id]?.kind === 'file') files.forget(e.id); applyEvent(state, e); events.push(e); };
+  const boards = createBoards({ state, emit, store });
+  files = createFiles({ dataDir, state, emit, boards });
+  const card = files.upload({ name: 'data/plan.json', bytes: Buffer.from('{"goal":"ship","steps":[1,2]}'), board: undefined });
+  assert.match(card.id, FILE_ID);
+  assert.deepEqual({ kind: card.kind, name: card.name, ext: card.ext, ftype: card.ftype, board: card.board, size: card.size }, { kind: 'file', name: 'plan.json', ext: 'json', ftype: 'json', board: 'main', size: 29 });
+  assert.equal(state.cards[card.id], card);
+  assert.equal(files.read('PLAN.json').text, '{"goal":"ship","steps":[1,2]}');
+  assert.equal(files.upload({ name: 'notes.md', bytes: Buffer.from('# Notes'), board: 'Research' }).board, 'research', 'a named board is created');
+  assert.throws(() => files.upload({ name: 'pic.png', bytes: Buffer.from([0x89, 0x50, 0x00]) }), /text files/);
+  assert.throws(() => files.upload({ name: '   ', bytes: Buffer.from('x') }), /name required/);
+  assert.throws(() => files.upload({ name: 'big.txt', bytes: Buffer.alloc(1024 * 1024 + 1, 97) }), /at most 1 MB/);
+  assert.throws(() => files.read('nope.txt'), /no file "nope.txt". Files: file-/);
+  assert.throws(() => files.read('../../secret'), /no file/);
+  const other = files.upload({ name: 'plan.json', bytes: Buffer.from('[]') });
+  assert.throws(() => files.read('plan.json'), /several files/);
+  emit({ type: 'card.remove', id: other.id });
+  assert.ok(!existsSync(join(dataDir, 'files', other.id)), 'removing the card deletes the file');
+  assert.equal(files.read('plan.json').card.id, card.id);
+
+  // tools: list/read files (chunked), uses kept on cards, a file card cannot be made or overwritten by the brain
+  const tools = createTools({ memory: createMemory(join(tmp(), 'm')), runs: {}, store: {}, usage: { get: () => ({}) }, emit, live: {}, boards, research: {}, files, cards: () => state.cards });
+  const ctx = { requestApproval: async () => true };
+  assert.match(await tools.call('list_files', {}, ctx), new RegExp(`^${card.id} "plan.json" \\[json\\] 29 B, 1 lines @main - object \u00b7 2 keys: goal, steps`));
+  assert.match(await tools.call('read_file', { file: card.id }, ctx), /chars 0-29 of 29\n---\n\{"goal":"ship"/);
+  const long = files.upload({ name: 'long.txt', bytes: Buffer.from('y'.repeat(8000)) });
+  const first = await tools.call('read_file', { file: 'long.txt' }, ctx);
+  assert.match(first, /chars 0-3500 of 8000 \(more: offset 3500\)/); assert.ok(first.length <= 4000);
+  assert.match(await tools.call('read_file', { file: 'long.txt', offset: 7000 }, ctx), /chars 7000-8000 of 8000\n/);
+  await tools.call('show_card', { id: 'goal', kind: 'stat', title: 'Goal', value: 'ship', uses: [card.id, card.id, 'bad id!', 'goal'] }, ctx);
+  assert.deepEqual(state.cards.goal.uses, [card.id], 'uses: deduped, validated, never itself');
+  await assert.rejects(tools.call('show_card', { id: card.id, kind: 'stat', title: 'x', value: '1' }, ctx), /is an uploaded file/);
+  assert.equal(state.cards[card.id].kind, 'file', 'the file card is untouched');
+  assert.throws(() => sanitizeCard({ id: 'f', kind: 'file', title: 'x' }), /only from uploads/);
+
+  // a restart cleans up files whose card is gone
+  const keep = new Set(readdirSync(join(dataDir, 'files')));
+  delete state.cards[long.id];
+  createFiles({ dataDir, state, emit, boards });
+  assert.deepEqual(new Set(readdirSync(join(dataDir, 'files'))), new Set([...keep].filter((f) => f !== long.id)));
+});

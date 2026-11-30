@@ -1,8 +1,16 @@
 // HTTP API routes. Everything here is behind the token + Host/Origin gate.
 import { listSessions, publicSession } from './sessions.js';
 import { steerSession } from './tools.js';
+import { MAX_FILE } from './files.js';
 
 const MAX_BODY = 256 * 1024;
+
+// The raw request body (file uploads), refused once it passes `max` bytes.
+export async function readRaw(req, max) {
+  let size = 0; const chunks = [];
+  for await (const c of req) { size += c.length; if (size > max) throw Object.assign(new Error('files can be at most 1 MB'), { code: 413 }); chunks.push(c); }
+  return Buffer.concat(chunks);
+}
 
 export async function readJson(req) {
   let size = 0; const chunks = [];
@@ -11,9 +19,13 @@ export async function readJson(req) {
   try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research }) {
-  // [method, regex, handler(ctx) -> { code?, body }]
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files }) {
+  // [method, regex, handler(ctx) -> { code?, body }, { raw }]  raw: the body is the bytes, not JSON
   const routes = [
+    // Upload: the body is the file itself; name and board in the query (?name=notes.md&board=main).
+    ['POST', /^\/api\/files$/, async ({ body, query }) => ({ code: 201, body: { card: files.upload({ name: query.get('name'), bytes: body, board: query.get('board') || undefined }) } }), { raw: true }],
+    // Contents come back inside JSON and the HUD shows them as text: a file is never served as a page.
+    ['GET', /^\/api\/files\/([\w-]{1,40})$/, async ({ m }) => { const { card, text } = files.read(m[1]); return { body: { id: card.id, name: card.name, ftype: card.ftype, text } }; }],
     ['POST', /^\/api\/message$/, async ({ body }) => {
       if (typeof body.text !== 'string' || !body.text.trim()) throw Object.assign(new Error('text required'), { code: 400 });
       runTurn(body.text.trim().slice(0, 8000), { voice: body.voice === true });
@@ -70,11 +82,11 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
 
   // Returns true if it handled the request.
   return async function handle(req, res, url, json) {
-    for (const [method, re, fn] of routes) {
+    for (const [method, re, fn, opts] of routes) {
       const m = re.exec(url.pathname);
       if (!m || req.method !== method) continue;
       try {
-        const body = method === 'POST' || method === 'PUT' ? await readJson(req) : {};
+        const body = opts?.raw ? await readRaw(req, MAX_FILE) : method === 'POST' || method === 'PUT' ? await readJson(req) : {};
         const out = await fn({ m, body, query: url.searchParams });
         json(res, out.code || 200, out.body);
       } catch (err) {

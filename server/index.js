@@ -21,6 +21,7 @@ import { createTools } from './tools.js';
 import { createLive } from './live.js';
 import { createBoards } from './boards.js';
 import { createResearch } from './research.js';
+import { createFiles } from './files.js';
 import { createApi, readJson } from './api.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,6 +51,7 @@ Object.assign(state, store.loadHud());
 for (const r of store.listRuns(40).reverse()) state.runs[r.id] = runSummary(r);
 const clients = new Set();
 const pending = new Map();
+let files = null; // created once boards exist; emit() needs it for removals
 
 function persist(ev) {
   switch (ev.type) {
@@ -63,6 +65,7 @@ function persist(ev) {
 function emit(ev) {
   // a card stays on its board when replaced; a new one lands on the board on screen
   if (ev.type === 'card' && !ev.card.board) ev = { ...ev, card: { ...ev.card, board: state.cards[ev.card.id]?.board || state.activeBoard || 'main' } };
+  if (ev.type === 'card.remove' && state.cards[ev.id]?.kind === 'file') files?.forget(ev.id); // the file goes with its card
   applyEvent(state, ev);
   try { persist(ev); } catch (err) { console.error('persist failed:', err.message); }
   const frame = `data: ${JSON.stringify(ev)}\n\n`;
@@ -110,7 +113,8 @@ const live = createLive({ state, emit });
 live.start(); // marks anything that ended while the core was off, then watches deadlines
 const boards = createBoards({ state, emit, store });
 const research = createResearch({ emit, boards, state, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_RESEARCH_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_RESEARCH_TIMEOUT_MIN || 15) * 60_000 });
-const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, cards: () => state.cards });
+files = createFiles({ dataDir, state, emit, boards });
+const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, cards: () => state.cards });
 
 // --- taint: has this turn read anything an outsider could have written? ------------------
 // Auto-approve is refused for the rest of a turn once it has. Only tools that return nothing
@@ -130,7 +134,7 @@ const providers = {
   hybrid: () => createHybridProvider({ local: makeLocal(HYBRID_TOOLS), claude: providers.claude(), getMode: () => brainMode, onBrain: setActive }),
 };
 // A small model does better with fewer tools; the rest is reached by escalating to Claude.
-const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
+const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'list_files', 'read_file', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
 function makeLocal(defaultAllow) {
   const env = process.env.OBELISK_LOCAL_TOOLS;
   return createLocalProvider({
@@ -168,7 +172,7 @@ function runTurn(text, { voice = false } = {}) {
   });
 }
 
-const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research });
+const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files });
 
 // --- http ------------------------------------------------------------------
 function json(res, code, body) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); }

@@ -51,6 +51,8 @@
           <nav id="board-tabs" aria-label="Boards"></nav>
           <button type="button" id="board-add" class="board-tab add" aria-label="New board" title="New board">+</button>
           <button type="button" id="research-open" class="btn small" title="Research a topic or find videos">RESEARCH</button>
+          <button type="button" id="file-open" class="btn small" title="Add text files (JSON, Markdown, CSV...) to this board. You can also drop them on the board.">FILE</button>
+          <input type="file" id="file-input" multiple hidden>
           <button type="button" id="arrange" class="btn small" hidden>ARRANGE</button>
         </div>
         <form id="research-menu" class="board-menu research-menu" hidden autocomplete="off">
@@ -79,7 +81,8 @@
           </div>
         </form>
         <div id="board"></div>
-        <p id="board-empty">NO CARDS ON THIS BOARD. ASK SOMETHING.</p>
+        <p id="board-empty">NO CARDS ON THIS BOARD. ASK SOMETHING, OR DROP A FILE HERE.</p>
+        <div id="file-drop" aria-hidden="true">DROP FILES TO ADD THEM TO THIS BOARD</div>
       </section>
 
       <section id="runs-panel" class="panel center">

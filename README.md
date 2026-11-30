@@ -25,6 +25,12 @@ homelab box, reachable over the tailnet only.
 - **Sessions.** See every live Claude Code session on the machine (status, last message) and
   send a message into one.
 - **Memory.** A folder of tiny Markdown files you can read and edit (see "Memory and token use").
+- **Files on boards.** Drop text files (JSON, Markdown, CSV, YAML, code, logs; up to 1 MB each) on a
+  board, or use FILE. Each becomes a card with a file icon, its type, size and a summary; tap it for the
+  whole text and a download. Lines join a file to every card on the board made from it (solid: the card
+  lists it in `uses`, which the brain sets) or that names it (dashed). The brain reads files with
+  `list_files` / `read_file`; their contents are untrusted data, so reading one turns off auto-approve
+  for that turn. Removing a file card deletes the file.
   The assistant can read them and write only small `ai-*.md` files of its own.
 - **Usage.** The subscription's 5-hour and 7-day windows, from the CLI's own rate-limit events.
 - **Voice + orb.** Tap to speak, replies spoken back; a particle orb reacts to the state.
@@ -332,6 +338,8 @@ check. Static files from `web/` are served without the token.
 | `GET /api/sessions`, `POST /api/sessions/:id/steer` `{ prompt }` | live sessions; message one |
 | `GET /api/memory`, `GET/PUT/DELETE /api/memory/:name` | memory files |
 | `DELETE /api/cards/:id` | remove a card |
+| `POST /api/files?name=&board=` (body: the file) | upload a text file as a file card (max 1 MB) |
+| `GET /api/files/:id` | `{ id, name, ftype, text }`: a file's contents, always inside JSON |
 | `POST /api/cards/:id/action` `{ action, seconds? }` | live card buttons (pause, resume, reset, add, restart, lap, dismiss) |
 | `POST /api/cards/:id/move` `{ board }` | move a card to another board |
 | `POST /api/research` `{ topic, depth?, board? }` | start a research job (`quick`, `standard`, `deep`); board: omit = on screen, `new`, or a name |
@@ -390,7 +398,7 @@ editable cards, ticking, chime), `chart.js` (research charts), `api.js` (token a
 ## Data on disk
 
 Under `OBELISK_DATA_DIR` (default `./data`, git-ignored): `obelisk.db` (SQLite, with `-wal`/`-shm`
-files), `memory/` (Markdown), `worktrees/` (one per run, named `<project>-<run id prefix>` on
+files), `memory/` (Markdown), `files/` (uploaded files, one per file card, named by card id), `worktrees/` (one per run, named `<project>-<run id prefix>` on
 branch `obelisk/run-<run id prefix>`) and `brain/` (the Claude brain's working directory). Worktrees
 are kept for review; remove one with `git -C <project> worktree remove <path>`. The head script keeps
 its own files in `~/.config/obelisk-head/`.

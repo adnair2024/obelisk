@@ -33,6 +33,8 @@
 //   chart   { chart: bar|line, points: [{ label, value }], unit?, caption?, source_url? }
 //   stat, article also take source_url
 //   live kinds (timer, stopwatch, countdown, clock): see live.js
+//   file    { name, ext, ftype, size, lines, summary, preview }   uploads only (files.js), never from a model
+//   any kind may carry uses: [file card ids] - the files it was built from; the HUD draws a line to each
 
 import { LIVE_KINDS, sanitizeLive } from './live.js';
 
@@ -115,6 +117,7 @@ export function snapshotOf(state) {
 // Throws on anything malformed; never passes unknown fields through.
 export function sanitizeCard(c, now = Date.now()) {
   if (!c || typeof c !== 'object') throw new Error('card must be an object');
+  if (c.kind === 'file') throw new Error('file cards come only from uploads; use another kind and pass the file id in uses');
   if (!CARD_KINDS.includes(c.kind)) throw new Error(`kind must be one of ${CARD_KINDS.join(', ')}`);
   if (typeof c.id !== 'string' || !/^[\w.-]{1,64}$/.test(c.id)) throw new Error('id must be 1-64 chars of letters, digits, _ . -');
   const str = (v, n) => String(v ?? '').slice(0, n);
@@ -153,5 +156,7 @@ export function sanitizeCard(c, now = Date.now()) {
     case 'loading': out.body = str(c.body, 600); break;
     default: sanitizeLive(c, out, now);
   }
+  const uses = [...new Set((Array.isArray(c.uses) ? c.uses : []).map(String).filter((u) => /^[\w.-]{1,64}$/.test(u) && u !== c.id))].slice(0, 8);
+  if (uses.length) out.uses = uses;
   return out;
 }

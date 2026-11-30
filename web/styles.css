@@ -424,6 +424,46 @@ main { transition: grid-template-columns var(--t-med) var(--ease); }
   .approval .btn { min-height: 56px; font-size: 13px; }
 }
 
+/* uploaded files: a card per file, coloured by type; lines to the cards that use or name it */
+[data-ftype="json"] { --file: var(--file-json); }
+[data-ftype="markdown"] { --file: var(--file-markdown); }
+[data-ftype="csv"] { --file: var(--file-csv); }
+[data-ftype="yaml"] { --file: var(--file-yaml); }
+[data-ftype="code"] { --file: var(--file-code); }
+[data-ftype="xml"], [data-ftype="html"] { --file: var(--file-markup); }
+[data-ftype="text"], [data-ftype="config"] { --file: var(--file-text); }
+.card.kind-file { border-color: color-mix(in srgb, var(--file) 45%, transparent); }
+.file-top { display: flex; gap: 12px; align-items: center; }
+.file-icon { width: 34px; height: 41px; flex: none; overflow: visible; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--file) 35%, transparent)); }
+.fi-page { fill: color-mix(in srgb, var(--file) 12%, var(--bg)); stroke: var(--file); stroke-width: 1.5; }
+.fi-fold { fill: none; stroke: var(--file); stroke-width: 1.5; stroke-linejoin: round; }
+.fi-ext { fill: var(--file); font: 700 9px var(--font-mono); letter-spacing: 0.04em; text-anchor: middle; }
+.file-meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.file-info { color: var(--file); font-size: var(--fs-label); letter-spacing: var(--tracking); }
+.file-sum { color: var(--ink-dim); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.file-preview { margin: 10px 0 0; padding: 8px; max-height: 7.5em; overflow: hidden; font: 11px/1.25 var(--font-mono); color: var(--ink-faint); white-space: pre; background: color-mix(in srgb, var(--file) 4%, var(--bg)); border-left: 2px solid color-mix(in srgb, var(--file) 40%, transparent); -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
+.card.sized .file-preview { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.file-full { margin: 12px 0 0; padding: 10px; max-height: 60vh; overflow: auto; font: 12px/1.4 var(--font-mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; background: color-mix(in srgb, var(--file) 4%, var(--bg)); border-left: 2px solid color-mix(in srgb, var(--file) 50%, transparent); scrollbar-width: thin; }
+.file-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.file-links { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--tone) 16%, transparent); }
+.file-links-label { width: 100%; font-size: var(--fs-label); letter-spacing: var(--tracking); color: var(--ink-faint); }
+.file-link { background: none; border: 1px solid color-mix(in srgb, var(--tone) 40%, transparent); border-radius: var(--radius); padding: 5px 9px; color: var(--ink-dim); font: inherit; font-size: 11px; cursor: pointer; }
+.file-link.mentions { border-style: dashed; }
+.file-link:hover { color: var(--ink); border-color: var(--tone); }
+
+#links { position: absolute; top: 0; left: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 0; }
+#links .link { transition: opacity var(--t-fast); }
+#links path { fill: none; stroke: color-mix(in srgb, var(--file) var(--link-alpha), transparent); stroke-width: var(--link-width); stroke-linecap: round; }
+#links .mentions path { stroke-dasharray: 5 5; }
+#links circle { fill: var(--bg); stroke: color-mix(in srgb, var(--file) 80%, transparent); stroke-width: 1.4; }
+#links .hot path { stroke: var(--file); stroke-width: calc(var(--link-width) * 1.6); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--file) 60%, transparent)); }
+#links .hot circle { fill: var(--file); }
+#links .dim { opacity: 0.25; }
+
+.board-head #file-open { font-size: 9px; flex: none; }
+#file-drop { position: absolute; inset: 44px 10px 10px; display: none; place-items: center; border: 1px dashed var(--accent); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--ink); font-size: var(--fs-label); letter-spacing: var(--tracking); pointer-events: none; z-index: 5; }
+#board-panel.file-over #file-drop { display: grid; }
+
 /* touch screens (iPad, phones): larger targets, no hover-only affordances */
 @media (pointer: coarse) {
   #tabs button { padding: 10px 12px; }

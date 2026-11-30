@@ -20,6 +20,17 @@
   --orb-local: #4fa99a;   /* muted teal */
   --orb-mock: #7a8aa8;    /* slate: placeholder brain */
   --orb-bg-opacity: 0.6;
+
+  /* Uploaded file cards and their link lines: colour by file type (set by [data-ftype]). */
+  --file-json: #d8b25a;    /* gold */
+  --file-markdown: #a9bed6;/* ice */
+  --file-csv: #8fa86a;     /* green */
+  --file-yaml: #cf7896;    /* rose */
+  --file-code: #9b86d6;    /* violet */
+  --file-markup: #d4794a;  /* orange: xml, html */
+  --file-text: #818a99;    /* plain text, config */
+  --link-width: 1.4px;
+  --link-alpha: 55%;
   --line-alpha: 34%;
   --glow-alpha: 16%;
 
