@@ -133,6 +133,7 @@ test('server e2e: claude provider -> MCP bridge -> card, approvals, persistence,
   try {
     // web boundary
     assert.equal((await raw(port, { headers: { host: 'evil.example' } })).status, 421);
+    assert.equal((await raw(port, { path: '/', headers: { host: `127.0.0.1:${port}` } })).status, 200, 'the root serves index.html');
     assert.equal((await raw(port, { path: '/api/runs', headers: { host: `127.0.0.1:${port}` } })).status, 401);
     assert.equal((await raw(port, { method: 'POST', path: '/api/message', body: '{"text":"x"}', headers: { ...auth, origin: 'https://evil.example' } })).status, 403);
     assert.equal((await raw(port, { path: '/internal/tools', headers: { host: `127.0.0.1:${port}`, authorization: 'Bearer tok' } })).status, 401, 'user token must not open the internal channel');
