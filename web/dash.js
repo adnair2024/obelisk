@@ -116,7 +116,7 @@ $('#run-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const project = $('#run-project').value, prompt = $('#run-prompt').value.trim(); if (!project || !prompt) return;
   const btn = $('#run-start'); btn.disabled = true;
-  try { const { run } = await request('POST', '/api/runs', { project, prompt }); $('#run-prompt').value = ''; runs.set(run.id, run); renderRuns(); showRun(run.id); }
+  try { const model = $('#run-model').value; const { run } = await request('POST', '/api/runs', { project, prompt, ...(model ? { model } : {}) }); $('#run-prompt').value = ''; runs.set(run.id, run); renderRuns(); showRun(run.id); }
   catch (err) { const s = $('#run-error'); s.textContent = err.message; s.hidden = false; setTimeout(() => { s.hidden = true; }, 6000); }
   finally { btn.disabled = false; }
 });
@@ -152,21 +152,26 @@ function sessionCard(s) {
 
 // ---------------- memory ----------------
 let memName = null;
+const BIG = 2000;
+function memoryHint(name, text) {
+  const s = $('#memory-status');
+  s.textContent = name.startsWith('ai-') ? 'Written by the assistant (max 2 KB per file). Edit freely.' : text.length > BIG ? `${text.length} chars: the assistant reads whole files, so consider splitting this into small <area>-<keyword>.md files.` : 'Tip: many tiny files named <area>-<keyword>.md, with a title on the first line.';
+}
 async function loadMemory() {
   const list = $('#memory-files');
   try {
     const { files } = await request('GET', '/api/memory'); clear(list);
-    if (!files.length) note(list, 'No memory files yet. Create one, or ask Obelisk to remember something (it writes only to agent-notes.md).');
+    if (!files.length) note(list, 'No memory files yet. Create one, or ask Obelisk to remember something (it saves small ai-*.md files).');
     for (const f of files) { const b = el('button', `row${memName === f.name ? ' open' : ''}`); b.type = 'button'; b.append(el('div', 'row-title', f.name), el('div', 'row-sub', `${fmt(f.size)}B  ·  ${ago(f.mtime)}`)); b.onclick = () => openMemory(f.name); list.append(b); }
   } catch (e) { clear(list); fail(list, e); }
 }
 async function openMemory(name) {
   memName = name; $('#memory-editor').hidden = false; $('#memory-name').textContent = name;
   const ta = $('#memory-text'); ta.value = 'loading…'; ta.disabled = true;
-  try { const d = await request('GET', `/api/memory/${encodeURIComponent(name)}`); ta.value = d.content; ta.disabled = false; $('#memory-status').textContent = name === 'agent-notes.md' ? 'Written by the assistant (append-only). Edit freely.' : ''; } catch (e) { ta.value = ''; $('#memory-status').textContent = e.message; }
+  try { const d = await request('GET', `/api/memory/${encodeURIComponent(name)}`); ta.value = d.content; ta.disabled = false; memoryHint(name, d.content); } catch (e) { ta.value = ''; $('#memory-status').textContent = e.message; }
   loadMemory();
 }
-$('#memory-save').onclick = async () => { if (!memName) return; try { await request('PUT', `/api/memory/${encodeURIComponent(memName)}`, { content: $('#memory-text').value }); $('#memory-status').textContent = 'Saved.'; loadMemory(); } catch (e) { $('#memory-status').textContent = e.message; } };
+$('#memory-save').onclick = async () => { if (!memName) return; try { await request('PUT', `/api/memory/${encodeURIComponent(memName)}`, { content: $('#memory-text').value }); memoryHint(memName, $('#memory-text').value); loadMemory(); } catch (e) { $('#memory-status').textContent = e.message; } };
 $('#memory-delete').onclick = async () => { if (!memName || !confirm(`Delete ${memName}?`)) return; try { await request('DELETE', `/api/memory/${encodeURIComponent(memName)}`); memName = null; $('#memory-editor').hidden = true; loadMemory(); } catch (e) { $('#memory-status').textContent = e.message; } };
 $('#memory-new').addEventListener('submit', async (e) => {
   e.preventDefault(); const inp = $('#memory-newname'); let n = inp.value.trim().toLowerCase(); if (!n) return; if (!n.endsWith('.md')) n += '.md';

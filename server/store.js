@@ -56,6 +56,7 @@ export function openStore(dir) {
     listRuns: q('SELECT * FROM runs ORDER BY created_at DESC LIMIT ?'),
     insEvent: q('INSERT OR IGNORE INTO run_events(run_id,seq,ts,kind,text) VALUES(?,?,?,?,?)'),
     events: q('SELECT seq,ts,kind,text FROM run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?'),
+    lastEvents: q('SELECT seq,ts,kind,text FROM run_events WHERE run_id=? ORDER BY seq DESC LIMIT ?'),
     stale: q("UPDATE runs SET status='failed', error='Server restarted while this run was active.', ended_at=? WHERE status IN ('queued','running')"),
     insSteer: q('INSERT INTO steers(session_id,project,prompt,outcome,origin,ts) VALUES(?,?,?,?,?,?)'),
     listSteers: q('SELECT * FROM steers ORDER BY ts DESC LIMIT ?'),
@@ -95,6 +96,7 @@ export function openStore(dir) {
     },
     addRunEvent: (runId, seq, kind, text) => st.insEvent.run(runId, seq, now(), kind, String(text).slice(0, 8000)),
     runEvents: (runId, after = 0, limit = 500) => st.events.all(runId, after, Math.min(limit, 2000)),
+    lastRunEvents: (runId, n = 20) => st.lastEvents.all(runId, Math.min(Math.max(1, n | 0), 200)).reverse(),
     failStaleRuns: () => Number(st.stale.run(now()).changes),
 
     // --- steers (audit trail) ---

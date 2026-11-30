@@ -10,6 +10,7 @@ import { openStore, RunStatus } from '../server/store.js';
 import { createGate } from '../server/security.js';
 import { createMemory } from '../server/memory.js';
 import { sanitizeCard, emptyState, applyEvent } from '../server/events.js';
+import { createTools } from '../server/tools.js';
 import { listSessions, postToSession, encodeCwd, SENT, NOT_LIVE, REFUSED } from '../server/sessions.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'obelisk-'));
@@ -53,6 +54,7 @@ test('store: runs, events, stale reconciliation, HUD persistence', () => {
   s.updateRun('r2', { status: RunStatus.SUCCEEDED });
   s.addRunEvent('r1', 1, 'text', 'a'); s.addRunEvent('r1', 2, 'tool', 'b'); s.addRunEvent('r1', 2, 'tool', 'dup');
   assert.deepEqual(s.runEvents('r1', 1).map((e) => e.text), ['b']);
+  assert.deepEqual(s.lastRunEvents('r1', 1).map((e) => e.text), ['b']);
   s.saveMessage({ id: 'm1', role: 'user', text: 'hello' }); s.saveCard({ id: 'c1', kind: 'stat' }); s.saveActivity({ id: 'a1', text: 't', status: 'done' });
   s.setKV('usage', { five_hour: { utilization: 0.1 } });
   s.close();
@@ -86,8 +88,16 @@ test('memory: flat validated names, atomic write, append-only remember, search',
   for (const bad of ['../x.md', 'a/b.md', '.hidden.md', 'UPPER.md', 'x.txt', '']) assert.throws(() => m.write(bad, 'x'), /invalid memory name/);
   m.write('notes.md', 'alpha\nbeta needle\n');
   assert.equal(m.read('notes.md'), 'alpha\nbeta needle\n');
-  m.remember('likes tea'); m.remember('likes\nnewlines');
-  assert.equal(m.read('agent-notes.md').trim().split('\n').length, 2);
+  assert.equal(m.remember('likes tea', 'Pref Food!'), 'ai-pref-food.md');
+  m.remember('likes\nnewlines', 'pref food');
+  assert.equal(m.read('ai-pref-food.md').trim().split('\n').length, 3, 'title + two facts');
+  assert.equal(m.remember('x', '../etc/passwd'), 'ai-etc-passwd.md', 'topic is slugged, never a path');
+  assert.throws(() => m.remember('x', '!!!'), /topic/);
+  assert.throws(() => { for (let i = 0; i < 40; i++) m.remember('y'.repeat(400), 'big'); }, /full/);
+  const idx = m.index({ prefix: 'ai-' });
+  assert.ok(idx.files.length >= 3 && idx.files.every((f) => f.name.startsWith('ai-')));
+  assert.equal(idx.files.find((f) => f.name === 'ai-pref-food.md').title, 'pref food');
+  assert.equal(m.search('pref')[0].name, 'ai-pref-food.md', 'name matches come first');
   assert.deepEqual(m.search('NEEDLE').map((h) => [h.name, h.line]), [['notes.md', 2]]);
   assert.throws(() => m.write('big.md', 'x'.repeat(300 * 1024)), /too large/);
   m.remove('notes.md'); assert.equal(m.list().some((f) => f.name === 'notes.md'), false);
@@ -131,4 +141,24 @@ test('sessions: roster parsing, dedupe, dead pids dropped; steering over a unix 
   assert.equal(await postToSession('/nonexistent/x.sock', 'hi'), NOT_LIVE);
   assert.equal(await postToSession('relative.sock', 'hi'), NOT_LIVE);
   srv.close();
+});
+
+test('tools: compact memory results, trimmed get_run, per-result cap', async () => {
+  const memory = createMemory(join(tmp(), 'm')); memory.write('people-alex.md', '# Alex\nlikes tea\n'); memory.write('big.md', 'x'.repeat(10000));
+  const runs = {
+    detail: (id) => (id === 'r' ? { run: { id: 'r', prompt: 'p'.repeat(1000), result_text: 'r'.repeat(5000) }, events: [] } : null),
+    tail: (id, n) => Array.from({ length: n }, (_, i) => ({ kind: 'text', text: 'e'.repeat(500) + i })),
+  };
+  const tools = createTools({ memory, runs, store: {}, usage: { get: () => ({}) }, emit: () => {} });
+  const ctx = { requestApproval: async () => true };
+  assert.equal(await tools.call('memory_list', { prefix: 'people-' }, ctx), '1 file(s)\npeople-alex.md - Alex');
+  assert.equal(await tools.call('memory_remember', { topic: 'coffee', text: 'flat white' }, ctx), '{"saved":"ai-coffee.md"}');
+  assert.match(await tools.call('memory_search', { query: 'alex' }, ctx), /^people-alex\.md Alex$/);
+  assert.equal(await tools.call('memory_search', { query: 'zzz' }, ctx), 'no matches');
+  const g = await tools.call('get_run', { id: 'r' }, ctx);
+  assert.ok(g.length <= 4000 && !g.includes('[truncated]'), 'get_run fits the cap without being cut');
+  assert.equal(JSON.parse(g).last_events.length, 15);
+  const big = await tools.call('memory_read', { name: 'big.md' }, ctx);
+  assert.ok(big.length <= 4000 + 20 && big.endsWith('[truncated]'));
+  assert.equal(await tools.call('get_run', { id: 'nope' }, ctx), 'null');
 });

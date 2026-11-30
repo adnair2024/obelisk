@@ -13,8 +13,8 @@ homelab box, reachable over the tailnet only.
   `--dangerously-skip-permissions`. Live log, diff view, cancel. Always ends in a terminal state.
 - **Sessions.** See every live Claude Code session on the machine (status, last message) and
   send a message into one.
-- **Memory.** A folder of plain Markdown files you can read and edit; the assistant can read
-  them and append to `agent-notes.md` only.
+- **Memory.** A folder of tiny Markdown files you can read and edit (see "Memory and token use").
+  The assistant can read them and write only small `ai-*.md` files of its own.
 - **Usage.** The subscription's 5-hour and 7-day windows, from the CLI's own rate-limit events.
 - **Voice + orb.** Tap to speak, replies spoken back; a particle orb reacts to the state.
 - **Installable and offline-capable shell** (service worker), state that survives restarts
@@ -39,11 +39,11 @@ prints a URL with the token in the hash. Set `OBELISK_TOKEN` to keep it stable.
 | `OBELISK_HOST` / `OBELISK_PORT` | `127.0.0.1` / `8787` | keep loopback; expose only via the tailnet |
 | `OBELISK_ALLOWED_HOSTS` | none | extra `Host` values accepted, comma-separated (your tailnet name) |
 | `OBELISK_PROVIDER` | `mock` | `mock` or `claude`. `gemini` is not implemented yet |
-| `OBELISK_CLAUDE_MODEL` | `sonnet` | model for the brain |
+| `OBELISK_CLAUDE_MODEL` | `haiku` | model for the everyday chat brain |
 | `OBELISK_DATA_DIR` | `./data` | SQLite db, memory files, run worktrees (git-ignored) |
 | `OBELISK_PROJECTS_ROOT` | parent of this repo | runs may start in git repos directly under it |
 | `OBELISK_RUN_TOOLS` | Read, Glob, Grep, Edit, Write, a few read-only git/test Bash patterns | comma-separated allowlist for runs |
-| `OBELISK_RUN_MODEL` / `OBELISK_RUN_TIMEOUT_MIN` | CLI default / `30` | |
+| `OBELISK_RUN_MODEL` / `OBELISK_RUN_TIMEOUT_MIN` | `sonnet` / `30` | default model and timeout for coding runs; a run can override the model (`haiku`/`sonnet`/`opus`) |
 | `OBELISK_CLAUDE_CONFIG_DIRS` | `~/.claude` | extra config roots to scan for sessions (`:`-separated) |
 | `OBELISK_CLAUDE_BIN` | `claude` | path to the CLI (tests point this at a fake) |
 
@@ -72,12 +72,35 @@ implements `handle(text, { emit, requestApproval, voice })`.
 - **`claude`** (`server/providers/claude.js`): one long-lived `claude -p` process on your Claude
   login, with no built-in tools. It acts only through the `obelisk` MCP tools: `show_card`,
   `remove_card`, `memory_list`, `memory_read`, `memory_search`, `memory_remember`, `list_runs`,
-  `get_run`, `list_projects`, `start_run` (needs approval), `list_sessions`, `steer_session` (needs
-  approval) and `usage`. Model: `OBELISK_CLAUDE_MODEL` (default `sonnet`).
+  `get_run`, `list_projects`, `start_run` (needs approval; optional `model`), `list_sessions`,
+  `steer_session` (needs approval) and `usage`. Model: `OBELISK_CLAUDE_MODEL` (default `haiku`).
 - **`gemini`**: not implemented. Setting it exits with an error listing the available providers.
 
 To add a provider: create `server/providers/<name>.js` exporting a factory that returns
 `{ name, handle }`, and register it in the selector in `server/index.js`.
+
+## Memory and token use
+
+Memory is **many tiny files with keyword names**, so the assistant reads only what it needs:
+
+- Name files `<area>-<keyword>.md` (`people-alex.md`, `pref-coffee.md`, `proj-obelisk.md`) and put a
+  short title on the first line; that title is what `memory_list` shows.
+- The assistant recalls with `memory_search` (names and titles match first, then contents) or
+  `memory_list` with a prefix, then `memory_read`s only the file it needs.
+- It saves with `memory_remember { topic, text }`: one fact into `ai-<topic>.md`, at most 2 KB per
+  file (it must start a new topic file when one is full). It cannot write or edit your files, so
+  anything it saves is clearly marked and a poisoned "remember this" stays in `ai-*` files.
+- The MEMORY tab hints when a file is large enough that splitting it would save tokens.
+
+Other settings that keep usage down:
+
+- The brain defaults to `haiku` (`OBELISK_CLAUDE_MODEL`); coding runs default to `sonnet`
+  (`OBELISK_RUN_MODEL`) and can be started on `haiku` or `opus` per run (UI picker, API `model`,
+  or the `start_run` tool).
+- The brain has no built-in tools and only Obelisk's MCP server, about 4k tokens of fixed overhead
+  per fresh process (measured) versus about 98k for a default Claude Code session.
+- Every tool result is capped at 4,000 characters, and `get_run` returns the result summary plus
+  only the last 15 log lines.
 
 ## Security model
 
@@ -131,12 +154,13 @@ check. Static files from `web/` are served without the token.
 | `GET /events` | SSE stream; the first event is a `snapshot` |
 | `POST /api/message` `{ text, voice? }` | send input to the agent |
 | `POST /api/approve` `{ id, approved }` | answer a pending approval |
-| `GET /api/runs`, `POST /api/runs` `{ project, prompt }` | list / start Claude Code runs |
+| `GET /api/runs`, `POST /api/runs` `{ project, prompt, model? }` | list / start Claude Code runs |
 | `GET /api/runs/:id[?after=seq]` | a run and its log |
 | `POST /api/runs/:id/cancel`, `GET /api/runs/:id/diff` | cancel; diff of the run's worktree |
 | `GET /api/projects` | git repos a run can start in |
 | `GET /api/sessions`, `POST /api/sessions/:id/steer` `{ prompt }` | live sessions; message one |
 | `GET /api/memory`, `GET/PUT/DELETE /api/memory/:name` | memory files |
+| `DELETE /api/cards/:id` | remove a board card |
 | `GET /api/usage` | subscription windows |
 
 Event types (`server/events.js`): `snapshot`, `status`, `message.start|delta|end`, `activity`,

@@ -11,7 +11,7 @@ export async function readJson(req) {
   try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function createApi({ store, memory, runs, usage, runTurn, resolveApproval }) {
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit }) {
   // [method, regex, handler(ctx) -> { code?, body }]
   const routes = [
     ['POST', /^\/api\/message$/, async ({ body }) => {
@@ -25,7 +25,7 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
     }],
 
     ['GET', /^\/api\/runs$/, async ({ query }) => ({ body: { runs: runs.list(Number(query.get('limit')) || 30) } })],
-    ['POST', /^\/api\/runs$/, async ({ body }) => ({ code: 201, body: { run: await runs.start({ project: body.project, prompt: body.prompt, origin: 'user' }) } })],
+    ['POST', /^\/api\/runs$/, async ({ body }) => ({ code: 201, body: { run: await runs.start({ project: body.project, prompt: body.prompt, model: body.model, origin: 'user' }) } })],
     ['GET', /^\/api\/runs\/([\w-]+)$/, async ({ m, query }) => {
       const d = runs.detail(m[1], Number(query.get('after')) || 0);
       if (!d) throw Object.assign(new Error('no such run'), { code: 404 });
@@ -43,6 +43,8 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
     ['GET', /^\/api\/memory\/([^/]+)$/, async ({ m }) => ({ body: { name: decodeURIComponent(m[1]), content: memory.read(decodeURIComponent(m[1])) } })],
     ['PUT', /^\/api\/memory\/([^/]+)$/, async ({ m, body }) => { memory.write(decodeURIComponent(m[1]), body.content ?? ''); return { body: { ok: true } }; }],
     ['DELETE', /^\/api\/memory\/([^/]+)$/, async ({ m }) => { memory.remove(decodeURIComponent(m[1])); return { body: { ok: true } }; }],
+
+    ['DELETE', /^\/api\/cards\/([\w.-]{1,64})$/, async ({ m }) => { emit({ type: 'card.remove', id: m[1] }); return { body: { ok: true } }; }],
 
     ['GET', /^\/api\/usage$/, async () => ({ body: { usage: usage.get() } })],
   ];

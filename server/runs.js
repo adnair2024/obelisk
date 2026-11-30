@@ -37,7 +37,10 @@ export function resolveProject(root, name) {
   return p;
 }
 
-export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, claudeBin = 'claude', timeoutMs = 30 * 60_000, maxConcurrent = 2, tools = DEFAULT_TOOLS, model = '' }) {
+const MODEL_RE = /^[\w][\w.-]{0,63}$/; // alias (haiku/sonnet/opus) or a full model id
+
+export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, claudeBin = 'claude', timeoutMs = 30 * 60_000, maxConcurrent = 2, tools = DEFAULT_TOOLS, model: defaultModel = '' }) {
+  const runModels = new Map(); // run id -> requested model (this process only)
   const worktreesDir = resolve(dataDir, 'worktrees');
   const active = new Map(); // id -> { child, cancel }
   const queue = [];
@@ -45,13 +48,15 @@ export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, c
   const publish = (id) => emit({ type: 'run', run: runSummary(store.getRun(id)) });
   const update = (id, fields) => { store.updateRun(id, fields); publish(id); }; // DB first, then announce
 
-  async function start({ project, prompt, origin = 'user' }) {
+  async function start({ project, prompt, origin = 'user', model = '' }) {
+    if (model && !MODEL_RE.test(String(model))) throw new Error('invalid model');
     prompt = String(prompt ?? '').trim();
     if (!prompt) throw new Error('prompt required');
     if (prompt.length > MAX_PROMPT) throw new Error('prompt too long');
     const projectPath = resolveProject(projectsRoot, project);
     const id = randomUUID();
     store.createRun({ id, project, projectPath, prompt, origin });
+    if (model) runModels.set(id, String(model));
     publish(id);
     queue.push(id);
     pump();
@@ -84,6 +89,8 @@ export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, c
       if (cancelled) return finish(RunStatus.CANCELLED);
 
       const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits'];
+      const model = runModels.get(id) || defaultModel;
+      runModels.delete(id);
       if (model) args.push('--model', model);
       args.push('--allowedTools', ...tools);
 
@@ -162,14 +169,15 @@ export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, c
     return { branch: run.branch, stat, diff: patch.slice(0, CAP), truncated: patch.length > CAP };
   }
 
-  function detail(id, afterSeq = 0) {
+  function detail(id, afterSeq = 0, limit = 500) {
     const run = store.getRun(id);
     if (!run) return null;
-    return { run: { ...runSummary(run), prompt: run.prompt, result_text: run.result_text }, events: store.runEvents(id, afterSeq) };
+    return { run: { ...runSummary(run), prompt: run.prompt, result_text: run.result_text }, events: limit ? store.runEvents(id, afterSeq, limit) : [] };
   }
 
   return {
     start, cancel, diff, detail,
+    tail: (id, n) => store.lastRunEvents(id, n),
     list: (limit) => store.listRuns(limit).map(runSummary),
     projects: () => listProjects(projectsRoot),
     activeCount: () => active.size,

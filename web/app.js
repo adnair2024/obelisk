@@ -154,6 +154,9 @@ function fillCard(node, card, full = false) {
     default:
       body.append(el('div', 'caption', 'Unsupported card kind.'));
   }
+  const x = el('button', 'card-x', '\u00d7'); x.type = 'button'; x.setAttribute('aria-label', 'Remove card');
+  x.addEventListener('click', (e) => { e.stopPropagation(); request('DELETE', `/api/cards/${encodeURIComponent(card.id)}`).catch(() => {}); });
+  head.append(x);
   const kids = [head, body];
   if (card.placeholder) kids.push(el('span', 'badge', 'PLACEHOLDER DATA'));
   node.replaceChildren(...kids);
@@ -216,7 +219,7 @@ function removeCard(id) {
 let drag = null;
 board.addEventListener('pointerdown', (e) => {
   const node = e.target.closest('.card');
-  if (!node || e.button > 0 || e.target.closest('a')) return;
+  if (!node || e.button > 0 || e.target.closest('a, .card-x')) return;
   node.style.zIndex = String(++zTop);
   node.setPointerCapture(e.pointerId);
   drag = { node, x: e.clientX, y: e.clientY, left: node.offsetLeft, top: node.offsetTop, moved: false };

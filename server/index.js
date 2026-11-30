@@ -70,7 +70,7 @@ state.usage = usage.get();
 const runs = createRunExecutor({
   store, emit, usage, projectsRoot, dataDir,
   claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude',
-  model: process.env.OBELISK_RUN_MODEL || '',
+  model: process.env.OBELISK_RUN_MODEL || 'sonnet', // coding runs: stronger default; override per run
   timeoutMs: Number(process.env.OBELISK_RUN_TIMEOUT_MIN || 30) * 60_000,
   tools: process.env.OBELISK_RUN_TOOLS ? process.env.OBELISK_RUN_TOOLS.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
 });
@@ -99,7 +99,7 @@ function runTurn(text, { voice = false } = {}) {
   });
 }
 
-const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval });
+const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit });
 
 // --- http ------------------------------------------------------------------
 function json(res, code, body) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); }

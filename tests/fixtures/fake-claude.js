@@ -49,6 +49,7 @@ if (args.includes('--input-format')) {
     writeFileSync('hello.txt', 'hi\n');
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });
     out(limits);
-    result(`Created hello.txt. key=${process.env.ANTHROPIC_API_KEY ? 'present' : 'absent'} prompt=${prompt.trim()}`);
+    const mi = args.indexOf('--model');
+    result(`Created hello.txt. key=${process.env.ANTHROPIC_API_KEY ? 'present' : 'absent'} model=${mi >= 0 ? args[mi + 1] : 'none'} prompt=${prompt.trim()}`);
   });
 }

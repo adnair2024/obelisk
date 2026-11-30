@@ -12,7 +12,7 @@ export function createMockProvider() {
     async handle(text, { emit, requestApproval }) {
       const msgId = randomUUID();
       const actId = randomUUID();
-      const cardId = `demo-${randomUUID().slice(0, 8)}`;
+      const cardId = 'demo-result'; // fixed: each message replaces the previous demo card
 
       emit({ type: 'activity', id: actId, text: 'Searching (placeholder)', status: 'running' });
       emit({ type: 'card', card: { id: cardId, kind: 'loading', title: 'Searching...', placeholder: true } });

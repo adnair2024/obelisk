@@ -13,7 +13,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--tone); }
 .btn.deny { --tone: var(--error); }
 .btn:disabled { opacity: .4; pointer-events: none; }
 
-#run-form { display: grid; grid-template-columns: minmax(120px, 220px) 1fr auto; gap: 8px; margin: 6px 0 12px; align-items: stretch; }
+#run-form { display: grid; grid-template-columns: minmax(120px, 220px) 1fr 130px auto; gap: 8px; margin: 6px 0 12px; align-items: stretch; }
 #run-prompt { resize: vertical; min-height: 40px; }
 #run-form .btn { padding: 0 18px; }
 
@@ -76,6 +76,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--tone); }
 
 @media (max-width: 760px) {
   #run-form { grid-template-columns: 1fr; }
+  #run-model { min-height: 44px; }
   #run-form .btn { min-height: 48px; }
   .memory-grid { grid-template-columns: 1fr; }
   .mic { min-height: 44px; }

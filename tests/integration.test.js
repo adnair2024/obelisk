@@ -59,6 +59,15 @@ test('run: success in a worktree, diff, metrics, usage, key scrub, never on main
   delete process.env.ANTHROPIC_API_KEY;
 });
 
+test('run: model is chosen per run, validated, with a default', async () => {
+  const h = harness({ model: 'sonnet' });
+  const a = await h.runs.start({ project: 'demo', prompt: 'a', model: 'haiku' });
+  const b = await h.runs.start({ project: 'demo', prompt: 'b' });
+  assert.match((await settle(h, a.id)).result_text, /model=haiku/);
+  assert.match((await settle(h, b.id)).result_text, /model=sonnet/);
+  for (const bad of ['--evil', 'a b', 'x'.repeat(80), '../x']) await assert.rejects(h.runs.start({ project: 'demo', prompt: 'x', model: bad }), /invalid model/);
+});
+
 test('run: a question with no changes is a stall -> failed with a clear reason', async () => {
   process.env.FAKE_MODE = 'question';
   const h = harness(); const r = await h.runs.start({ project: 'demo', prompt: 'x' });
@@ -132,6 +141,13 @@ test('server e2e: claude provider -> MCP bridge -> card, approvals, persistence,
     await raw(port, { method: 'POST', path: '/api/message', headers: auth, body: JSON.stringify({ text: 'hello brain' }) });
     await waitFor(() => events.find((e) => e.type === 'card' && e.card.id === 'fake'));
     await waitFor(() => events.filter((e) => e.type === 'status').at(-1)?.busy === false && events.some((e) => e.type === 'message.end'));
+    // cards can be removed via the API (and the removal is persisted)
+    await raw(port, { method: 'POST', path: '/api/message', headers: auth, body: JSON.stringify({ text: 'again' }) });
+    await waitFor(() => events.filter((e) => e.type === 'status').at(-1)?.busy === false);
+    assert.equal((await raw(port, { method: 'DELETE', path: '/api/cards/fake', headers: auth })).status, 200);
+    await waitFor(() => events.some((e) => e.type === 'card.remove' && e.id === 'fake'));
+    await raw(port, { method: 'POST', path: '/api/message', headers: auth, body: JSON.stringify({ text: 'hello brain' }) });
+    await waitFor(() => events.filter((e) => e.type === 'card' && e.card.id === 'fake').length >= 2);
     const text = events.filter((e) => e.type === 'message.delta').map((e) => e.text).join('');
     assert.match(text, /echo: hello brain \[\d+ tools\]/);
     assert.ok(events.some((e) => e.type === 'activity' && e.id === 'tu1' && e.status === 'done'));

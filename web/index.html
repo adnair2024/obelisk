@@ -56,6 +56,7 @@
           <form id="run-form">
             <select id="run-project" aria-label="Project"></select>
             <textarea id="run-prompt" rows="2" placeholder="Describe the task for a Claude Code run" aria-label="Task"></textarea>
+            <select id="run-model" aria-label="Model"><option value="">default model</option><option value="haiku">haiku (cheap)</option><option value="sonnet">sonnet</option><option value="opus">opus (heavy)</option></select>
             <button type="submit" id="run-start" class="btn">START RUN</button>
           </form>
           <p id="run-error" class="empty err" hidden></p>
