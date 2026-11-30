@@ -1,0 +1,68 @@
+// HTTP API routes. Everything here is behind the token + Host/Origin gate.
+import { listSessions, publicSession } from './sessions.js';
+import { steerSession } from './tools.js';
+
+const MAX_BODY = 256 * 1024;
+
+export async function readJson(req) {
+  let size = 0; const chunks = [];
+  for await (const c of req) { size += c.length; if (size > MAX_BODY) throw Object.assign(new Error('body too large'), { code: 413 }); chunks.push(c); }
+  const s = Buffer.concat(chunks).toString();
+  try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
+}
+
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval }) {
+  // [method, regex, handler(ctx) -> { code?, body }]
+  const routes = [
+    ['POST', /^\/api\/message$/, async ({ body }) => {
+      if (typeof body.text !== 'string' || !body.text.trim()) throw Object.assign(new Error('text required'), { code: 400 });
+      runTurn(body.text.trim().slice(0, 8000), { voice: body.voice === true });
+      return { code: 202, body: { ok: true } };
+    }],
+    ['POST', /^\/api\/approve$/, async ({ body }) => {
+      if (!resolveApproval(body.id, body.approved === true)) throw Object.assign(new Error('no such approval'), { code: 404 });
+      return { body: { ok: true } };
+    }],
+
+    ['GET', /^\/api\/runs$/, async ({ query }) => ({ body: { runs: runs.list(Number(query.get('limit')) || 30) } })],
+    ['POST', /^\/api\/runs$/, async ({ body }) => ({ code: 201, body: { run: await runs.start({ project: body.project, prompt: body.prompt, origin: 'user' }) } })],
+    ['GET', /^\/api\/runs\/([\w-]+)$/, async ({ m, query }) => {
+      const d = runs.detail(m[1], Number(query.get('after')) || 0);
+      if (!d) throw Object.assign(new Error('no such run'), { code: 404 });
+      return { body: d };
+    }],
+    ['POST', /^\/api\/runs\/([\w-]+)\/cancel$/, async ({ m }) => ({ body: { run: runs.cancel(m[1]) } })],
+    ['GET', /^\/api\/runs\/([\w-]+)\/diff$/, async ({ m }) => ({ body: await runs.diff(m[1]) })],
+    ['GET', /^\/api\/projects$/, async () => ({ body: { projects: runs.projects() } })],
+
+    ['GET', /^\/api\/sessions$/, async () => ({ body: { sessions: listSessions().map(publicSession), steers: store.listSteers(20) } })],
+    // A UI tap on "send" IS the user's explicit action; brain-initiated steers go through requestApproval instead.
+    ['POST', /^\/api\/sessions\/([\w-]+)\/steer$/, async ({ m, body }) => ({ body: await steerSession({ store, sessionId: m[1], prompt: body.prompt, origin: 'user' }) })],
+
+    ['GET', /^\/api\/memory$/, async () => ({ body: { files: memory.list() } })],
+    ['GET', /^\/api\/memory\/([^/]+)$/, async ({ m }) => ({ body: { name: decodeURIComponent(m[1]), content: memory.read(decodeURIComponent(m[1])) } })],
+    ['PUT', /^\/api\/memory\/([^/]+)$/, async ({ m, body }) => { memory.write(decodeURIComponent(m[1]), body.content ?? ''); return { body: { ok: true } }; }],
+    ['DELETE', /^\/api\/memory\/([^/]+)$/, async ({ m }) => { memory.remove(decodeURIComponent(m[1])); return { body: { ok: true } }; }],
+
+    ['GET', /^\/api\/usage$/, async () => ({ body: { usage: usage.get() } })],
+  ];
+
+  // Returns true if it handled the request.
+  return async function handle(req, res, url, json) {
+    for (const [method, re, fn] of routes) {
+      const m = re.exec(url.pathname);
+      if (!m || req.method !== method) continue;
+      try {
+        const body = method === 'POST' || method === 'PUT' ? await readJson(req) : {};
+        const out = await fn({ m, body, query: url.searchParams });
+        json(res, out.code || 200, out.body);
+      } catch (err) {
+        const enoent = err.code === 'ENOENT';
+        const code = enoent ? 404 : Number.isInteger(err.code) ? err.code : 400;
+        json(res, code, { error: enoent ? 'not found' : err.message });
+      }
+      return true;
+    }
+    return false;
+  };
+}

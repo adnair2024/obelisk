@@ -1,0 +1,14 @@
+{
+  "name": "obelisk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal AI assistant: one always-on core, many thin clients.",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "start:claude": "OBELISK_PROVIDER=claude node --env-file-if-exists=.env server/index.js",
+    "dev": "node --watch --env-file-if-exists=.env server/index.js",
+    "test": "node --test tests/"
+  }
+}
