@@ -84,6 +84,25 @@ main { transition: grid-template-columns var(--t-med) var(--ease); }
 .research-menu { left: auto; right: var(--pad); width: min(360px, calc(100% - var(--pad) * 2)); }
 #rm-topic { background: var(--bg); border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent); border-radius: var(--radius); padding: 9px 10px; outline: none; }
 #rm-topic:focus { border-color: var(--tone); }
+/* + CARD form */
+.card-menu { gap: 8px; }
+.cm-where { margin-left: 6px; color: var(--ink-faint); }
+.seg-wrap { flex-wrap: wrap; }
+.seg.seg-wrap button { flex: 1 0 25%; border-top: 1px solid color-mix(in srgb, var(--tone) 20%, transparent); }
+.cm-fields { display: flex; flex-direction: column; gap: 8px; }
+#cm-title, .cm-input { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--ink); font: inherit; border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent); border-radius: var(--radius); padding: 9px 10px; outline: none; resize: vertical; }
+#cm-title:focus, .cm-input:focus { border-color: var(--tone); }
+.cm-input[type="datetime-local"] { color-scheme: dark; }
+.cm-check { display: flex; align-items: center; gap: 8px; color: var(--ink-dim); font-size: var(--fs-label); letter-spacing: var(--tracking); text-transform: uppercase; cursor: pointer; }
+.cm-check input { accent-color: var(--tone); width: 16px; height: 16px; }
+/* Reddit thread cards (from research) */
+.thread-meta { display: flex; gap: 10px; align-items: baseline; }
+.thread-sub { color: #ff6a33; font-size: var(--fs-label); letter-spacing: var(--tracking); text-transform: uppercase; }
+.thread-count { color: var(--ink-faint); font-size: var(--fs-label); }
+.thread-sum { margin-top: 6px; color: var(--ink); line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+#focus .thread-sum, .card.sized .thread-sum { display: block; -webkit-line-clamp: unset; }
+.thread-head { margin-top: 10px; color: var(--ink-faint); font-size: var(--fs-label); letter-spacing: var(--tracking); }
+.thread-points { margin: 4px 0 0; padding-left: 18px; color: var(--ink-dim); display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .seg { display: flex; border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent); border-radius: var(--radius); }
 .seg button { flex: 1; min-height: 32px; padding: 0 6px; background: none; border: 0; border-left: 1px solid color-mix(in srgb, var(--tone) 20%, transparent); color: var(--ink-dim); font-size: 9px; letter-spacing: var(--tracking); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; }
 .seg button:first-child { border-left: 0; }
@@ -480,7 +499,7 @@ main { transition: grid-template-columns var(--t-med) var(--ease); }
   .fold { min-height: 32px; }
   .board-tab { padding: 9px 12px; }
   .seg button { min-height: 42px; }
-  #rm-topic { font-size: 16px; }
+  #rm-topic, #cm-title, .cm-input { font-size: 16px; }
   .bm-actions .btn { min-height: 42px; }
   #send, .mic { min-height: 44px; }
 }

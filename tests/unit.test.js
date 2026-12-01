@@ -12,6 +12,7 @@ import { createMemory } from '../server/memory.js';
 import { sanitizeCard, emptyState, applyEvent } from '../server/events.js';
 import { createTools } from '../server/tools.js';
 import { listSessions, postToSession, encodeCwd, SENT, NOT_LIVE, REFUSED } from '../server/sessions.js';
+import { decide, isReadOnly, connectorOf, describeCall, permitArgs, PERMIT_TOOL } from '../server/permit.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'obelisk-'));
 
@@ -504,4 +505,131 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
   await assert.rejects(tools.call('read_file', { file: 'equipment.json', key: 'Axe' }, ctx), /no key "Axe"/);
   await assert.rejects(tools.call('read_file', { file: 'other.md', key: 'x' }, ctx), /not a JSON/);
   assert.match(await tools.call('analyze_files', { question: 'what can a vampire wield?' }, ctx), /"started":true,"files":2,"board":"empty"/, 'the board on screen has no files of its own: all files');
+});
+test('permit: connector reads pass (and taint), writes ask, built-ins refused; runs always ask', async () => {
+  for (const r of ['search_threads', 'get_message', 'list_events', 'read_file_content', 'download_gmail_attachment', 'outlook_email_search', 'teams_list_chats', 'get_me', 'find_meeting_availability'])
+    assert.equal(isReadOnly(r), true, r);
+  for (const w of ['send_message', 'create_draft', 'delete_event', 'trash_thread', 'share_file', 'batch_modify_labels', 'outlook_set_vacation', 'request_access', 'export', 'teams_send_chat_message', 'mystery_tool'])
+    assert.equal(isReadOnly(w), false, w);
+  assert.deepEqual(connectorOf('mcp__claude_ai_Google_Calendar__list_events'), { app: 'Google Calendar', action: 'list_events' });
+  assert.equal(connectorOf('Bash'), null);
+  assert.equal(describeCall('Bash', { command: 'npm i' }), 'run: npm i');
+  assert.match(describeCall('mcp__claude_ai_Gmail__send_message', { to: ['a@b.c'], subject: 'hi' }), /^Gmail · send_message — to: \["a@b\.c"\], subject: hi$/);
+  assert.deepEqual(permitArgs(), ['--permission-prompt-tool', PERMIT_TOOL, '--disallowedTools', PERMIT_TOOL]);
+
+  const asked = []; let tainted = 0; let answer = true;
+  const ctx = (context, tool, input = {}) => decide({ context, tool, input, ask: async (a) => { asked.push(a); return answer; }, taint: () => { tainted++; }, runInfo: (id) => (id === 'live1' ? { project: 'demo', done: false } : id === 'old' ? { project: 'demo', done: true } : null) });
+  assert.deepEqual(await ctx('brain', 'mcp__claude_ai_Gmail__search_threads', { q: 'x' }), { behavior: 'allow', updatedInput: { q: 'x' } });
+  assert.equal(asked.length, 0); assert.equal(tainted, 1);
+  assert.equal((await ctx('brain', 'mcp__claude_ai_Gmail__send_message', { to: 'x' })).behavior, 'allow');
+  assert.equal(asked[0].action, 'gmail.send_message');
+  answer = false; assert.equal((await ctx('brain', 'mcp__claude_ai_Gmail__send_message')).behavior, 'deny');
+  answer = 'timeout'; assert.match((await ctx('brain', 'mcp__claude_ai_Gmail__send_message')).message, /in time/);
+  const before = asked.length;
+  assert.equal((await ctx('brain', 'Bash', { command: 'ls' })).behavior, 'deny', 'the brain has no built-ins');
+  answer = true;
+  assert.equal((await ctx('run:live1', 'Bash', { command: 'npm i' })).behavior, 'allow');
+  assert.equal(asked.at(-1).action, 'run.tool'); assert.equal(asked.at(-1).detail, 'demo run live1: run: npm i');
+  const n = asked.length;
+  assert.equal((await ctx('run:old', 'Bash', { command: 'x' })).behavior, 'deny');
+  assert.equal((await ctx('run:nope', 'Bash', { command: 'x' })).behavior, 'deny');
+  assert.equal((await ctx('other', 'Bash', {})).behavior, 'deny');
+  assert.equal(asked.length, n, 'finished, unknown and foreign contexts never reach the user');
+  assert.equal(before, 3);
+
+  // connector approvals off: writes pass without asking, and each is logged; runs still ask
+  const logged = []; const k = asked.length;
+  const off = (context, tool, input = {}) => decide({ context, tool, input, connectorWrites: 'allow', log: (t) => logged.push(t), ask: async (a) => { asked.push(a); return false; }, taint: () => {}, runInfo: () => ({ project: 'demo', done: false }) });
+  assert.equal((await off('brain', 'mcp__claude_ai_Gmail__send_message', { to: 'a@b.c' })).behavior, 'allow');
+  assert.deepEqual(logged, ['Connector (no approval): Gmail · send_message — to: a@b.c']);
+  assert.equal((await off('brain', 'Bash', { command: 'ls' })).behavior, 'deny');
+  assert.equal((await off('run:r1', 'mcp__claude_ai_Gmail__send_message', {})).behavior, 'deny', 'runs still ask');
+  assert.equal(asked.length, k + 1);
+});
+
+test('boards follow the screen: a board the model picks counts only if the user named it', async () => {
+  const { createBoards, namedIn } = await import('../server/boards.js');
+  const kv = new Map(); const store = { getKV: (k) => kv.get(k) ?? null, setKV: (k, v) => kv.set(k, v) };
+  const state = emptyState(); const emit = (e) => applyEvent(state, e);
+  const boards = createBoards({ state, emit, store });
+  boards.create({ name: 'Workout Plan', activate: true });
+  const gym = state.activeBoard;
+  assert.ok(namedIn('put it on my workout board', 'Workout Plan')); assert.ok(!namedIn('make a todo list', 'Main'));
+  assert.ok(!namedIn('add it to the board', 'Board'), 'filler words never count');
+
+  const said = 'make me a todo list for groceries';
+  assert.equal(boards.target('main', 'groceries', said), gym, 'model guessed "main": ignored, goes on screen');
+  assert.equal(boards.target('Shopping', 'groceries', said), gym, 'made-up board: ignored, and not created');
+  assert.equal(state.boards.length, 2);
+  emit({ type: 'card', card: { id: 'old', kind: 'note', title: 'x', board: 'main' } });
+  assert.equal(boards.target(undefined, 'old', said), gym, 're-used id comes to the board on screen');
+  assert.equal(boards.target('main', 'x', 'put a timer on main'), 'main', 'named by the user: honoured');
+  const made = boards.target('Recipes', 'x', 'start a recipes board with pasta');
+  assert.equal(boards.find('Recipes').id, made, 'a board the user asked for is created');
+  assert.equal(boards.target(undefined, 'old', undefined), 'main', 'outside a turn: the card stays where it is');
+
+  assert.equal(boards.pick('new', 'research black holes'), undefined); assert.equal(boards.pick('new', 'research black holes on a new board'), 'new');
+  assert.equal(boards.pick('main', 'find videos about cats'), undefined); assert.equal(boards.pick('Workout Plan', 'videos for my workout'), 'Workout Plan');
+  assert.match(boards.onScreen(), /^\[Board on screen: "Workout Plan", 0 cards\./);
+});
+
+
+test('reddit: official API search -> thread cards with top comments; off without credentials', async () => {
+  const { redditThread } = await import('../server/events.js');
+  const { createReddit, threadCard } = await import('../server/reddit.js');
+  const { createResearch, reportToCards } = await import('../server/research.js');
+  assert.deepEqual(redditThread('https://old.reddit.com/r/AskHistorians/comments/abc123/why_did/'), { sub: 'AskHistorians', id: 'abc123' });
+  for (const bad of ['https://reddit.com/r/x', 'https://evil.com/r/aa/comments/abc123/', 'https://www.reddit.com/user/x/comments/abc123', 'javascript:alert(1)']) assert.equal(redditThread(bad), null, bad);
+  const c = sanitizeCard({ id: 't', kind: 'thread', title: 'T', href: 'https://np.reddit.com/r/heatpumps/comments/ZZ99xy/x/?utm=1', top: ['a', '', 'b', 'c', 'd', 'e'], comments: '120 comments' });
+  assert.equal(c.href, 'https://www.reddit.com/r/heatpumps/comments/zz99xy/', 'rebuilt from sub + id'); assert.deepEqual(c.top, ['a', 'b', 'c', 'd']);
+  assert.throws(() => sanitizeCard({ id: 't', kind: 'thread', title: 'T', href: 'https://example.com/r/a/comments/abc123/' }), /reddit/);
+
+  const off = createReddit({ clientId: '', clientSecret: '' });
+  assert.equal(off.enabled, false); await assert.rejects(off.search('x'), /not set up/);
+
+  const calls = []; let tokens = 0, fail401 = true;
+  const res = (status, body) => ({ ok: status < 300, status, json: async () => body });
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, auth: init.headers?.authorization, ua: init.headers?.['user-agent'] });
+    if (url.includes('/access_token')) { tokens++; return res(200, { access_token: `tok${tokens}`, expires_in: 3600 }); }
+    if (url.includes('/search')) {
+      if (fail401) { fail401 = false; return res(401, {}); } // expired token: sign in again once
+      return res(200, { data: { children: [
+        { data: { id: 'abc123', subreddit: 'heatpumps', title: 'Worth it in Minnesota?', selftext: 'We got one last fall.', num_comments: 340, score: 1200 } },
+        { data: { id: 'nsfw11', subreddit: 'x', title: 'nope', over_18: true, num_comments: 50 } },
+        { data: { id: 'few111', subreddit: 'hvac', title: 'quiet', num_comments: 1 } },
+        { data: { id: 'bad id!', subreddit: 'hvac', title: 'bad', num_comments: 9 } }] } });
+    }
+    if (url.includes('/comments/abc123')) return res(200, [{}, { data: { children: [
+      { kind: 't1', data: { body: 'Pinned rules', stickied: true } }, { kind: 't1', data: { body: '[deleted]' } },
+      { kind: 't1', data: { author: 'AutoModerator', body: 'bot' } }, { kind: 't1', data: { body: 'Bills went down 40%.' } }, { kind: 'more', data: {} }] } }]);
+    return res(404, {});
+  };
+  const r = createReddit({ clientId: 'id', clientSecret: 'secret', fetchImpl });
+  const found = await r.search('heat pump cold climate', { limit: 3 });
+  assert.deepEqual(found.map((t) => t.id), ['abc123'], 'NSFW, quiet and malformed posts are dropped');
+  assert.deepEqual(found[0].top, ['Bills went down 40%.'], 'no pinned, removed or bot comments');
+  assert.equal(tokens, 2, 'a 401 signs in again once');
+  assert.ok(calls.find((x) => x.url.includes('/access_token')).auth.startsWith('Basic '));
+  assert.ok(calls.every((x) => /^obelisk-hud\//.test(x.ua)), 'a descriptive user agent, nothing personal');
+  const card = sanitizeCard({ ...threadCard(found[0]), id: 'x' });
+  assert.equal(card.comments, '340 comments · 1.2K points'); assert.equal(card.sub, 'heatpumps');
+
+  // research: Reddit-only search onto the board on screen; a full report gets threads after its videos
+  const state = emptyState(); state.activeBoard = 'main'; const events = []; const emit = (e) => { events.push(e); applyEvent(state, e); };
+  const boards = { find: () => null, create: () => ({ id: 'new' }), switchTo: () => {} };
+  const research = createResearch({ emit, boards, state, dataDir: tmp(), reddit: r, searchYT: async () => [] });
+  const t = await research.threads({ query: 'heat pumps' });
+  assert.equal(t.added, 1); assert.equal(state.cards[`${Object.keys(state.cards)[0]}`].kind, 'thread');
+  assert.equal(research.redditReady(), true);
+  const none = createResearch({ emit, boards, state, dataDir: tmp(), reddit: off });
+  await assert.rejects(none.threads({ query: 'x' }), /not set up/); assert.throws(() => none.start({ topic: 'x', reddit: true }), /not set up/);
+  const cards = reportToCards({ title: 'T', summary: 's', sources: [{ title: 'a', url: 'https://a.example' }] }, { prefix: 'r1', topic: 'x', extraThreads: [threadCard(found[0])] });
+  assert.deepEqual(cards.map((x) => x.kind), ['article', 'thread', 'sources']);
+});
+
+test('reddit_search is offered to the brain only when Reddit is set up', async () => {
+  const mk = (ready) => createTools({ memory: createMemory(join(tmp(), 'm')), runs: {}, store: {}, usage: { get: () => ({}) }, emit: () => {}, research: { redditReady: () => ready } });
+  assert.ok(!mk(false).definitions().some((d) => d.name === 'reddit_search'));
+  assert.ok(mk(true).definitions().some((d) => d.name === 'reddit_search'));
 });

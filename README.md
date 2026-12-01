@@ -11,7 +11,11 @@ homelab box, reachable over the tailnet only.
 - **Research.** "Research heat pumps in Europe" starts a background web-research job (its own
   `claude` process that can only search and read the web) and adds cards to the board on screen
   (or a new one, if you say so): overview, cited statistics, charts, quotes, YouTube videos and sources.
-  "Find videos about ..." searches YouTube directly. Or tap RESEARCH above the board. See "Research".
+  "Find videos about ..." searches YouTube directly. Turn on REDDIT to add Reddit threads with their top
+  comments, or search Reddit alone (needs a free Reddit API app; see "Reddit"). Or tap RESEARCH above
+  the board. See "Research".
+- **Cards by hand.** + CARD above the board adds a note, list, stat, link, timer, countdown or counter
+  to the board on screen, with no model involved.
 - **Editable cards.** To-do and shopping lists, notes and counters (optionally daily, with a 7-day
   history) that you and Obelisk both edit, at the same time, without losing either change.
 - **Several boards**, each with its own accent colour; one is on screen on every display. Switch by
@@ -21,7 +25,18 @@ homelab box, reachable over the tailnet only.
   (chime, vibration, spoken if voice replies are on) on every open screen until dismissed.
 - **Claude Code runs.** Launch coding tasks from the UI or by asking. Each run executes in its
   own git worktree and branch (never your main checkout), with a tool allowlist and no
-  `--dangerously-skip-permissions`. Live log, diff view, cancel. Always ends in a terminal state.
+  `--dangerously-skip-permissions`. Any other tool call (a Bash command outside the allowlist, a web
+  fetch, a connector) shows up on the HUD as APPROVE/DENY instead of failing; it is denied if nobody
+  answers within 15 minutes and withdrawn if the run ends. Auto-approve never covers these.
+  Live log, diff view, cancel. Always ends in a terminal state.
+- **Your connectors.** The Claude brain can use your claude.ai connectors (Gmail, Google Calendar,
+  Google Drive, Microsoft 365, Claude Docs...). Reads (search mail, list events, read a file) go
+  through; anything that sends, creates, changes, shares or deletes asks on the HUD every time,
+  showing what it would do. Connector content is untrusted, so using one turns off auto-approve for
+  that turn. The local model hands these requests to Claude. `OBELISK_CONNECTOR_APPROVAL=off` lets
+  connector writes through without asking (each is logged in the activity feed). That trades away
+  the guard against an email or document that tells the brain to send or delete something; runs
+  still ask either way.
 - **Sessions.** See every live Claude Code session on the machine (status, last message) and
   send a message into one.
 - **Memory.** A folder of tiny Markdown files you can read and edit (see "Memory and token use").
@@ -87,6 +102,7 @@ prints a URL with the token in the hash. Set `OBELISK_TOKEN` to keep it stable.
 | `OBELISK_CLAUDE_MODEL` | `haiku` | model for the everyday chat brain |
 | `OBELISK_RESEARCH_MODEL` / `OBELISK_RESEARCH_TIMEOUT_MIN` | `sonnet` / `15` | model and time limit for research jobs |
 | `OBELISK_YOUTUBE_API_KEY` | none | optional; YouTube Data API instead of reading the public results page |
+| `OBELISK_REDDIT_CLIENT_ID`, `OBELISK_REDDIT_CLIENT_SECRET` | none | a Reddit "script" app's id and secret; without them Reddit threads are off |
 | `OBELISK_DATA_DIR` | `./data` | SQLite db, memory files, run worktrees (git-ignored) |
 | `OBELISK_PROJECTS_ROOT` | parent of this repo | runs may start in git repos directly under it |
 | `OBELISK_RUN_TOOLS` | Read, Glob, Grep, Edit, Write, a few read-only git/test Bash patterns | comma-separated allowlist for runs |
@@ -121,7 +137,9 @@ implements `handle(text, { emit, requestApproval, voice })`.
   login, with no built-in tools. It acts only through the `obelisk` MCP tools: `show_card`,
   `remove_card`, `card_control`, `list_cards`, `board_control`, `research`, `youtube_search`, `memory_list`, `memory_read`, `memory_search`, `memory_remember`, `list_runs`,
   `get_run`, `list_projects`, `start_run` (needs approval; optional `model`), `list_sessions`,
-  `steer_session` (needs approval) and `usage`. Model: `OBELISK_CLAUDE_MODEL` (default `haiku`).
+  `steer_session` (needs approval) and `usage`, plus your connectors (see above). The process is
+  started with the core, so connectors are connected before your first message. Model:
+  `OBELISK_CLAUDE_MODEL` (default `haiku`).
 - **`local`** (`server/providers/local.js`): any OpenAI-compatible chat server (Ollama, llama.cpp
   `llama-server`, LM Studio, vLLM). Same tool registry and the same approval gates as `claude`;
   streams text, strips `<think>` blocks, keeps a 24-message rolling history. Needs no login and no
@@ -221,8 +239,11 @@ their cards rings. Sound needs one tap or key press on the page first (browser a
 
 Boards (`server/boards.js`) are `{ id, name, accent, mode }` (mode `ring` or `flat`) in the `kv` table; a card's `board` is a board id
 and cards without one belong to `main`, which cannot be deleted. Deleting a board deletes its cards.
-New cards land on the board on screen unless `show_card` names one (created if missing); a replaced card
-stays on its board. Accents are presets (amber, gold, orange, red, rose, violet, blue, cyan, teal, green,
+New cards land on the board on screen; you never have to say which board. Each message tells the model
+which board is on screen, and the core enforces it: a board the model passes (to `show_card`, `research`,
+`youtube_search` or `analyze_files`) only counts if your message names that board ("put it on my workout
+board"; a named board that does not exist is created), and "new" only if you said new. A card id the model
+re-uses comes to the board on screen instead of changing out of sight. Accents are presets (amber, gold, orange, red, rose, violet, blue, cyan, teal, green,
 lime, ice) or `#rrggbb`; anything else is refused. The active board's accent becomes `--accent`. Tap the
 active tab to rename, recolour (live preview) or delete it; `+` makes a new one.
 
@@ -256,7 +277,23 @@ tool, or with `POST /api/research`.
 `POST /api/videos`) searches YouTube from the core and adds up to 8 playable video cards in seconds, on
 the same board rules. Without a key it reads YouTube's public results page; set `OBELISK_YOUTUBE_API_KEY`
 to use the YouTube Data API instead (100 searches/day on the free quota). Only the search phrase goes to
-YouTube. Titles are untrusted text, so `youtube_search` counts as reading external data. The mock brain answers "research <topic>" with clearly marked sample data so the
+YouTube. Titles are untrusted text, so `youtube_search` counts as reading external data.
+
+**Reddit.** Turn on REDDIT in the research launcher (or say "include Reddit threads") and a research
+report gets the most relevant Reddit threads on the topic, each with its subreddit, post text, comment and
+point counts and its top comments. REDDIT mode (brain tool `reddit_search`, `POST /api/reddit`) searches
+Reddit alone, in seconds. The core does the searching through Reddit's official API, not the research
+agent: Reddit blocks anonymous clients and web search engines do not index it. Setup, once:
+1. Signed in to Reddit, open https://www.reddit.com/prefs/apps and choose "create another app".
+2. Pick **script**, give it any name, and use `http://localhost:8787` as the redirect URI (not used).
+3. Put the id shown under the app name and the secret into `.env` as `OBELISK_REDDIT_CLIENT_ID` and
+   `OBELISK_REDDIT_CLIENT_SECRET`, then restart the core. Until then the REDDIT controls and the
+   `reddit_search` tool are hidden.
+It signs in as the app (application-only, read-only), never as you. Only the search phrase goes to Reddit.
+NSFW posts, removed comments, pinned mod notes and bots are left out. Thread text is untrusted, so
+`reddit_search` counts as reading external data. Reddit may ask new apps to accept its API terms first.
+
+The mock brain answers "research <topic>" with clearly marked sample data so the
 layout can be tried without Claude. Research uses your subscription: `quick` is cheap, `deep` is not.
 
 Card kinds it uses: `quote` (text, author, role), `video` (YouTube thumbnail on the board, inline
@@ -303,7 +340,10 @@ Other settings that keep usage down:
   text, web or email) is treated as untrusted data.
 - The UI renders agent content with `textContent` only, limits URLs to http(s), and sets a strict CSP.
 - Runs are not isolated from your machine beyond the worktree and tool allowlist: the allowlist
-  includes `npm test`, which executes the project's own test script.
+  includes `npm test`, which executes the project's own test script. Everything else asks first.
+- Permission prompts go to an `obelisk_permit` MCP tool (`--permission-prompt-tool`) that the model
+  cannot see or call (`--disallowedTools`); `server/permit.js` decides: connector reads pass,
+  everything else waits for you.
 
 ## Architecture
 
@@ -314,6 +354,7 @@ server/
   events.js       event schema + reducer + card validation (the core/client contract)
   store.js        SQLite: runs, run events, HUD state, steers, kv (write before announce)
   runs.js         Claude Code run executor (worktrees, terminal-state guarantee)
+  permit.js       permission prompts from Claude Code children -> HUD approvals (runs, connectors)
   sessions.js     live session roster, transcript tail, steering over the inbox socket
   memory.js       Markdown memory folder
   live.js         live cards: validation, button actions, deadline sweep
@@ -353,8 +394,10 @@ check. Static files from `web/` are served without the token.
 | `POST /api/analysis` `{ question, board? }` | answer a question from a board's files (Claude job) |
 | `POST /api/cards/:id/action` `{ action, seconds? }` | live card buttons (pause, resume, reset, add, restart, lap, dismiss) |
 | `POST /api/cards/:id/move` `{ board }` | move a card to another board |
-| `POST /api/research` `{ topic, depth?, board? }` | start a research job (`quick`, `standard`, `deep`); board: omit = on screen, `new`, or a name |
+| `POST /api/research` `{ topic, depth?, board?, reddit? }` | start a research job (`quick`, `standard`, `deep`); board: omit = on screen, `new`, or a name; reddit: true adds Reddit threads |
 | `POST /api/videos` `{ query, count?, board? }` | YouTube search onto a board (1-8 videos) |
+| `POST /api/reddit` `{ query, count?, board? }` | Reddit search onto a board (1-8 threads with top comments; needs the Reddit app) |
+| `POST /api/cards` `{ kind, title, board?, ...fields }` | add a card by hand (note, todo, stat, link, article, quote, media, timer, stopwatch, countdown, counter, clock); fresh id, board on screen by default |
 | `POST /api/boards` `{ name, accent? }` | create a board (and show it) |
 | `PUT /api/boards/:id` `{ name?, accent? }`, `DELETE /api/boards/:id` | rename / recolour; delete with its cards |
 | `POST /api/boards/:id/activate` | put a board on every screen |

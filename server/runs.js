@@ -3,7 +3,8 @@
 //  1. A run always reaches a terminal state (succeeded/failed/timed_out/cancelled).
 //  2. Every transition is written to the DB BEFORE it is announced.
 // Runs execute in a git worktree on their own branch, never on the main checkout,
-// and without --dangerously-skip-permissions: only an explicit tool allowlist runs.
+// and without --dangerously-skip-permissions: the tool allowlist runs freely, and every other
+// tool call becomes an approval on the HUD (server/permit.js); unanswered ones are denied.
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -11,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { childEnv, binCommand } from './env.js';
+import { permitServer, permitArgs, APPROVAL_TIMEOUT_MS } from './permit.js';
 import { RunStatus, TERMINAL, runSummary } from './store.js';
 import { parseLine, normalize, resultMetrics, outcomeTracker, STALLED, NO_CHANGES } from './stream.js';
 
@@ -39,7 +41,7 @@ export function resolveProject(root, name) {
 
 const MODEL_RE = /^[\w][\w.-]{0,63}$/; // alias (haiku/sonnet/opus) or a full model id
 
-export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, claudeBin = 'claude', timeoutMs = 30 * 60_000, maxConcurrent = 2, tools = DEFAULT_TOOLS, model: defaultModel = '' }) {
+export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, internalUrl = '', internalToken = '', claudeBin = 'claude', timeoutMs = 30 * 60_000, maxConcurrent = 2, tools = DEFAULT_TOOLS, model: defaultModel = '' }) {
   const runModels = new Map(); // run id -> requested model (this process only)
   const worktreesDir = resolve(dataDir, 'worktrees');
   const active = new Map(); // id -> { child, cancel }
@@ -92,7 +94,8 @@ export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, c
       const model = runModels.get(id) || defaultModel;
       runModels.delete(id);
       if (model) args.push('--model', model);
-      args.push('--allowedTools', ...tools);
+      if (internalUrl) args.push('--mcp-config', JSON.stringify({ mcpServers: permitServer({ internalUrl, internalToken, context: `run:${id}` }) }), ...permitArgs());
+      args.push('--allowedTools', ...tools); // variadic: keep last
 
       const tracker = outcomeTracker();
       let final = null;
@@ -111,7 +114,7 @@ export function createRunExecutor({ store, emit, usage, projectsRoot, dataDir, c
       };
 
       const out = await new Promise((done) => {
-        const child = spawn(...binCommand(claudeBin, args), { cwd: worktree, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = spawn(...binCommand(claudeBin, args), { cwd: worktree, env: childEnv(process.env, { MCP_TOOL_TIMEOUT: String(APPROVAL_TIMEOUT_MS + 60_000) }), stdio: ['pipe', 'pipe', 'pipe'] });
         slot.child = child;
         let stderr = '';
         child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d; });

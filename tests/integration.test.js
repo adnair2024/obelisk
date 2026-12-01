@@ -152,7 +152,7 @@ test('server e2e: claude provider -> MCP bridge -> card, approvals, persistence,
     await raw(port, { method: 'POST', path: '/api/message', headers: auth, body: JSON.stringify({ text: 'hello brain' }) });
     await waitFor(() => events.filter((e) => e.type === 'card' && e.card.id === 'fake').length >= 2);
     const text = events.filter((e) => e.type === 'message.delta').map((e) => e.text).join('');
-    assert.match(text, /echo: hello brain \[\d+ tools\]/);
+    assert.match(text, /echo: hello brain\s+\[Board on screen: "Main", \d+ cards?\. New cards go there unless I name another board\.\] \[\d+ tools\]/, 'the model is told which board is on screen');
     assert.ok(events.some((e) => e.type === 'activity' && e.id === 'tu1' && e.status === 'done'));
     assert.equal(events.find((e) => e.type === 'usage').usage.five_hour.utilization, 0.25);
 
@@ -266,5 +266,55 @@ test('files over HTTP: upload, read back as JSON, limits, auth, survives a resta
     assert.equal((await raw(port, { method: 'DELETE', path: `/api/cards/${card.id}`, headers: auth })).status, 200);
     assert.equal((await raw(port, { path: `/api/files/${card.id}`, headers: auth })).status, 404);
     assert.ok(!existsSync(join(dataDir, 'files', card.id)), 'the file goes with its card');
+  } finally { await srv.stop(); }
+});
+test('run approvals: tool calls outside the allowlist ask on the HUD; approve, deny, withdrawn on cancel', async () => {
+  const port = await freePort(); const dataDir = tmp(); const { root } = makeProjects();
+  const env = { OBELISK_PORT: String(port), OBELISK_TOKEN: 'tok', OBELISK_PROVIDER: 'mock', OBELISK_CLAUDE_BIN: FAKE, OBELISK_DATA_DIR: dataDir, OBELISK_PROJECTS_ROOT: root, FAKE_MODE: 'permit' };
+  const srv = bootServer(env); await waitUp(port);
+  const auth = { authorization: 'Bearer tok', 'content-type': 'application/json', host: `127.0.0.1:${port}` };
+  const events = []; const stop = await sse(port, 'tok', (e) => events.push(e));
+  const answer = (id, approved) => raw(port, { method: 'POST', path: '/api/approve', headers: auth, body: JSON.stringify({ id, approved }) });
+  const runOf = (id) => JSON.parse(execFileSync('curl', ['-s', '-H', 'authorization: Bearer tok', `http://127.0.0.1:${port}/api/runs/${id}`]).toString()).run;
+  try {
+    const r = JSON.parse((await raw(port, { method: 'POST', path: '/api/runs', headers: auth, body: JSON.stringify({ project: 'demo', prompt: 'cmd: npm install left-pad | cmd: rm -rf build' }) })).body).run;
+    const a1 = await waitFor(() => events.find((e) => e.type === 'approval.request'));
+    assert.equal(a1.action, 'run.tool'); assert.match(a1.detail, /^demo run [0-9a-f]{8}: run: npm install left-pad$/);
+    await answer(a1.id, true);
+    const a2 = await waitFor(() => events.filter((e) => e.type === 'approval.request')[1]);
+    assert.match(a2.detail, /rm -rf build/);
+    await answer(a2.id, false);
+    await waitFor(() => runOf(r.id).status === 'succeeded');
+    assert.match(runOf(r.id).result_text, /decisions=allow,deny/);
+
+    // an approval nobody answered is withdrawn when its run is cancelled
+    const w = JSON.parse((await raw(port, { method: 'POST', path: '/api/runs', headers: auth, body: JSON.stringify({ project: 'demo', prompt: 'cmd: make deploy' }) })).body).run;
+    const a3 = await waitFor(() => events.filter((e) => e.type === 'approval.request')[2]);
+    await raw(port, { method: 'POST', path: `/api/runs/${w.id}/cancel`, headers: auth });
+    await waitFor(() => events.some((e) => e.type === 'approval.resolved' && e.id === a3.id && e.approved === false));
+    await waitFor(() => runOf(w.id).status === 'cancelled');
+  } finally { stop(); await srv.stop(); }
+});
+
+test('cards by hand: validated, fresh ids, the board on screen, only hand-made kinds', async () => {
+  const port = await freePort(); const dataDir = tmp();
+  const srv = bootServer({ OBELISK_PORT: String(port), OBELISK_TOKEN: 'tok', OBELISK_PROVIDER: 'mock', OBELISK_DATA_DIR: dataDir });
+  await waitUp(port);
+  const auth = { authorization: 'Bearer tok', 'content-type': 'application/json', host: `127.0.0.1:${port}` };
+  const add = (card, headers = auth) => raw(port, { method: 'POST', path: '/api/cards', headers, body: JSON.stringify(card) });
+  try {
+    await raw(port, { method: 'POST', path: '/api/boards', headers: auth, body: JSON.stringify({ name: 'Gym' }) });
+    await raw(port, { method: 'POST', path: '/api/boards/gym/activate', headers: auth });
+    const r = await add({ kind: 'todo', title: 'Groceries', tasks: ['eggs', 'milk'] });
+    assert.equal(r.status, 201, r.body);
+    const c = JSON.parse(r.body).card;
+    assert.match(c.id, /^m[0-9a-f]{8}$/); assert.equal(c.board, 'gym', 'lands on the board on screen'); assert.deepEqual(c.items.map((i) => i.text), ['eggs', 'milk']);
+    assert.equal(JSON.parse((await add({ kind: 'timer', title: 'Tea', seconds: 180 })).body).card.state, 'running');
+    assert.equal(JSON.parse((await add({ kind: 'note', title: 'N', text: 'hi', board: 'main', id: 'evil', uses: ['x'] })).body).card.board, 'main');
+    const n = JSON.parse((await add({ kind: 'note', title: 'N2', id: 'evil' })).body).card; assert.notEqual(n.id, 'evil', 'the id is always fresh');
+    for (const bad of [{ kind: 'file', title: 'x' }, { kind: 'loading', title: 'x' }, { kind: 'thread', title: 'x', href: 'https://www.reddit.com/r/aa/comments/abc123/' }, { kind: 'note', title: '' }, { kind: 'link', title: 'x', href: 'javascript:alert(1)' }, { kind: 'timer', title: 't', seconds: 0 }])
+      assert.equal((await add(bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await add({ kind: 'note', title: 'x' }, { ...auth, authorization: 'Bearer nope' })).status, 401);
+    assert.equal((await add({ kind: 'note', title: 'x' }, { ...auth, origin: 'https://evil.example' })).status, 403);
   } finally { await srv.stop(); }
 });

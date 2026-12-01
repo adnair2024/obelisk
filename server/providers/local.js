@@ -11,7 +11,8 @@ const ASK_CLAUDE = {
   inputSchema: { type: 'object', properties: { reason: { type: 'string', description: 'why you cannot do this yourself' } }, required: ['reason'], additionalProperties: false },
 };
 const LOCAL_NOTE = '\nYou are a small local model. Keep answers short. If a request needs careful reasoning, long writing or code, call ask_claude instead of guessing.' +
-  '\nUploaded files: you CAN use them. For any question answered from the files (builds, best items, comparisons, using many entries), call analyze_files with the full question. To look up one entry, use find_in_files then read_file with key. If a tool fails, say what the error said; never claim the files are restricted or blocked.';
+  '\nUploaded files: you CAN use them. For any question answered from the files (builds, best items, comparisons, using many entries), call analyze_files with the full question. To look up one entry, use find_in_files then read_file with key. If a tool fails, say what the error said; never claim the files are restricted or blocked.' +
+  '\nEmail, calendar, Google Drive, Microsoft 365 or Claude Docs: you cannot reach them, but Claude can (the user\'s connectors). Call ask_claude for any such request; never say they are unavailable.';
 const MAX_ROUNDS = 6;        // model <-> tool round trips per user message
 // The one argument that says what a tool call is about, for the activity line.
 function argTarget(json) {

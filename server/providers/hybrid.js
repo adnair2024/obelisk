@@ -32,6 +32,7 @@ export function createHybridProvider({ local, claude, getMode, onBrain = () => {
         return claude.handle(text, ctx);
       }
     },
+    warm() { if (getMode() !== 'local') claude.warm?.(); },
     close() { local.close?.(); claude.close?.(); },
   };
 }

@@ -27,6 +27,17 @@ export function parseAccent(v) {
   return `#${h}`;
 }
 
+// Did the user's message name this board? Models fill optional arguments with guesses ("main",
+// a made-up name), so a board a model picks is only honoured when the user said it. Matches any
+// distinctive word of the name ("my workout board" names "Workout Plan").
+const FILLER = new Set(['board', 'boards', 'the', 'my', 'a', 'an', 'on', 'to', 'of', 'and', 'page', 'tab']);
+const words = (s) => String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+export function namedIn(said, name) {
+  const heard = new Set(words(said));
+  const keys = words(name).filter((w) => !FILLER.has(w));
+  return keys.length > 0 && keys.some((w) => heard.has(w));
+}
+
 const cleanName = (v) => String(v ?? '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 32);
 
 export function createBoards({ state, emit, store }) {
@@ -91,10 +102,35 @@ export function createBoards({ state, emit, store }) {
       emit({ type: 'card', card: { ...c, board: b.id } });
       return b;
     },
-    // Board for a card being shown: explicit (created if missing), else where it already is, else the active one.
-    target(ref, cardId) {
-      if (ref != null && String(ref).trim()) return (find(ref) || api.create({ name: ref, activate: false })).id;
-      return state.cards[cardId]?.board || state.activeBoard;
+    // Board for a card being shown.
+    // From a turn (said = the user's message): the board on screen, unless the user named another
+    // board (created if missing). A board the model chose that the user never mentioned is ignored,
+    // and a re-used card id comes to the board on screen rather than changing out of sight.
+    // Elsewhere (said undefined: uploads, API): explicit, else where the card is, else on screen.
+    target(ref, cardId, said) {
+      const r = ref != null ? String(ref).trim() : '';
+      if (said === undefined) {
+        if (r) return (find(r) || api.create({ name: r, activate: false })).id;
+        return state.cards[cardId]?.board || state.activeBoard;
+      }
+      const b = r ? find(r) : null;
+      if (r && namedIn(said, b ? b.name : r)) return (b || api.create({ name: r, activate: false })).id;
+      return state.activeBoard;
+    },
+    // A board argument a model passed to a job tool (research, videos, analysis): kept only if the
+    // user named that board, or asked for a new one; otherwise dropped (= the board on screen).
+    pick(ref, said) {
+      const r = ref != null ? String(ref).trim() : '';
+      if (!r || said === undefined) return r || undefined;
+      if (/^(new|new board)$/i.test(r)) return /\bnew\b/i.test(said) ? r : undefined;
+      const b = find(r);
+      return namedIn(said, b ? b.name : r) ? r : undefined;
+    },
+    // One line for the model: which board is on screen.
+    onScreen() {
+      const b = state.boards.find((x) => x.id === state.activeBoard) || state.boards[0];
+      const n = Object.values(state.cards).filter((c) => (c.board || MAIN) === b.id).length;
+      return `[Board on screen: "${b.name}", ${n} card${n === 1 ? '' : 's'}. New cards go there unless I name another board.]`;
     },
   };
   return api;

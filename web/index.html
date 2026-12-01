@@ -51,21 +51,32 @@
           <nav id="board-tabs" aria-label="Boards"></nav>
           <button type="button" id="board-add" class="board-tab add" aria-label="New board" title="New board">+</button>
           <button type="button" id="research-open" class="btn small" title="Research a topic or find videos">RESEARCH</button>
+          <button type="button" id="card-open" class="btn small" title="Add a card by hand: note, list, stat, link, timer, countdown, counter">+ CARD</button>
           <button type="button" id="file-open" class="btn small" title="Add text files (JSON, Markdown, CSV...) to this board. You can also drop them on the board.">FILE</button>
           <input type="file" id="file-input" multiple hidden>
           <button type="button" id="arrange" class="btn small" hidden>ARRANGE</button>
         </div>
         <form id="research-menu" class="board-menu research-menu" hidden autocomplete="off">
           <div class="bm-head">RESEARCH</div>
-          <div class="seg" data-key="mode"><button type="button" data-value="web">WEB RESEARCH</button><button type="button" data-value="videos">VIDEOS ONLY</button><button type="button" data-value="files">FROM FILES</button></div>
+          <div class="seg" data-key="mode"><button type="button" data-value="web">WEB RESEARCH</button><button type="button" data-value="videos">VIDEOS ONLY</button><button type="button" data-value="reddit" class="needs-reddit" hidden>REDDIT</button><button type="button" data-value="files">FROM FILES</button></div>
           <input id="rm-topic" maxlength="600" aria-label="Topic" enterkeyhint="go">
           <div id="rm-depth"><div class="bm-head">DEPTH</div>
-            <div class="seg" data-key="depth"><button type="button" data-value="quick">QUICK</button><button type="button" data-value="standard">STANDARD</button><button type="button" data-value="deep">DEEP</button></div></div>
+            <div class="seg" data-key="depth"><button type="button" data-value="quick">QUICK</button><button type="button" data-value="standard">STANDARD</button><button type="button" data-value="deep">DEEP</button></div>
+            <div class="bm-head needs-reddit" hidden>REDDIT</div>
+            <div class="seg needs-reddit" data-key="reddit" hidden><button type="button" data-value="off">NO THREADS</button><button type="button" data-value="on">ADD REDDIT THREADS</button></div></div>
           <p id="rm-files-note" class="rm-note" hidden></p>
           <div class="bm-head" id="rm-target-head">PUT RESULTS ON</div>
           <div class="seg" data-key="target" id="rm-target"><button type="button" data-value="current" id="rm-board">THIS BOARD</button><button type="button" data-value="new">A NEW BOARD</button></div>
           <p id="rm-error" class="empty err" hidden></p>
           <div class="bm-actions"><button type="button" id="rm-cancel" class="btn small">CANCEL</button><button type="submit" id="rm-go" class="btn small">START RESEARCH</button></div>
+        </form>
+        <form id="card-menu" class="board-menu research-menu card-menu" hidden autocomplete="off" novalidate>
+          <div class="bm-head">NEW CARD <span id="cm-where" class="cm-where"></span></div>
+          <div class="seg seg-wrap" data-key="kind"><button type="button" data-value="note">NOTE</button><button type="button" data-value="todo">LIST</button><button type="button" data-value="stat">STAT</button><button type="button" data-value="link">LINK</button><button type="button" data-value="timer">TIMER</button><button type="button" data-value="countdown">COUNTDOWN</button><button type="button" data-value="counter">COUNTER</button></div>
+          <input id="cm-title" maxlength="80" placeholder="Title" aria-label="Title">
+          <div id="cm-fields" class="cm-fields"></div>
+          <p id="cm-error" class="empty err" hidden></p>
+          <div class="bm-actions"><button type="button" id="cm-cancel" class="btn small">CANCEL</button><button type="submit" id="cm-go" class="btn small">ADD CARD</button></div>
         </form>
         <form id="board-menu" class="board-menu" hidden autocomplete="off">
           <div class="bm-head" id="bm-title">NEW BOARD</div>

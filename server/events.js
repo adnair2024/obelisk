@@ -31,6 +31,7 @@
 //   video   { href, channel?, caption? }               YouTube links get yt (the video id): thumbnail + inline player
 //   sources { links: [{ title, href }] }
 //   chart   { chart: bar|line, points: [{ label, value }], unit?, caption?, source_url? }
+//   thread  { href, sub, summary?, top?: [comment text], comments? }   a Reddit thread (reddit.js); href is rebuilt from sub + id
 //   stat, article also take source_url
 //   live kinds (timer, stopwatch, countdown, clock): see live.js
 //   file    { name, ext, ftype, size, lines, summary, preview }   uploads only (files.js), never from a model
@@ -38,7 +39,17 @@
 
 import { LIVE_KINDS, sanitizeLive } from './live.js';
 
-export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading', 'quote', 'video', 'sources', 'chart', ...LIVE_KINDS];
+export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading', 'quote', 'video', 'sources', 'chart', 'thread', ...LIVE_KINDS];
+
+// A Reddit thread from any common link form: { sub, id } or null. Only real thread paths count.
+export function redditThread(href) {
+  try {
+    const u = new URL(String(href));
+    if (!/^((www|old|new|np|m)\.)?reddit\.com$/i.test(u.hostname)) return null;
+    const m = /^\/r\/([A-Za-z0-9_]{2,21})\/comments\/([a-z0-9]{4,10})(?:\/|$)/i.exec(u.pathname);
+    return m ? { sub: m[1], id: m[2].toLowerCase() } : null;
+  } catch { return null; }
+}
 
 // A YouTube video id from any common link form, or ''.
 export function youtubeId(href) {
@@ -152,6 +163,11 @@ export function sanitizeCard(c, now = Date.now()) {
     case 'link': {
       const href = url(c.href); if (!href) throw new Error('link needs an http(s) href');
       Object.assign(out, { href, summary: str(c.summary, 300) }); break;
+    }
+    case 'thread': {
+      const t = redditThread(c.href); if (!t) throw new Error('thread needs a reddit.com/r/<sub>/comments/<id> link');
+      const top = (Array.isArray(c.top) ? c.top : []).map((x) => str(x, 240).trim()).filter(Boolean).slice(0, 4);
+      Object.assign(out, { href: `https://www.reddit.com/r/${t.sub}/comments/${t.id}/`, sub: t.sub, summary: str(c.summary, 600), top, comments: str(c.comments, 40) }); break;
     }
     case 'loading': out.body = str(c.body, 600); break;
     default: sanitizeLive(c, out, now);

@@ -1,7 +1,8 @@
 // Research jobs: a separate `claude -p` process whose ONLY tools are WebSearch and WebFetch.
 // It has no Obelisk tools, no files and no shell, so web pages it reads (untrusted, possibly
 // hostile) cannot make it act. It returns one JSON report; the core validates every field
-// (sanitizeCard), adds videos from its own YouTube search, and lays the cards out on a board.
+// (sanitizeCard), adds videos from its own YouTube search (and, when asked, Reddit threads from its
+// own Reddit API search: reddit.js), and lays the cards out on a board.
 // The chat brain never sees the web text: its research tool only starts a job.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -12,8 +13,10 @@ import { childEnv, binCommand } from './env.js';
 import { parseLine, resultMetrics } from './stream.js';
 import { sanitizeCard } from './events.js';
 import { searchYouTube, videoCard } from './youtube.js';
+import { threadCard } from './reddit.js';
 
 export const VIDEO_COUNT = { quick: 2, standard: 4, deep: 6 }; // videos per report (agent's + the core's YouTube search)
+export const THREAD_COUNT = { quick: 2, standard: 3, deep: 5 }; // Reddit threads per report, when asked for
 export const DEPTHS = {
   quick: 'Quick pass: about 4-6 searches, open the 3-5 most useful pages.',
   standard: 'Standard: about 8-10 searches across different kinds of sources, open 6-8 pages.',
@@ -57,7 +60,8 @@ const clean = (t, n) => String(t ?? '').replace(/[\u0000-\u001f]+/g, ' ').trim()
 
 // Report (untrusted) -> validated cards. Anything malformed is dropped, not fixed.
 // extraVideos: video cards from the core's YouTube search, after the agent's own (deduplicated, capped).
-export function reportToCards(report, { prefix, topic, placeholder = false, extraVideos = [], maxVideos = 4 }) {
+// extraThreads: thread cards from the core's Reddit search (never from the agent).
+export function reportToCards(report, { prefix, topic, placeholder = false, extraVideos = [], maxVideos = 4, extraThreads = [] }) {
   const out = [], seenVideos = new Set();
   const add = (c) => {
     try {
@@ -74,11 +78,12 @@ export function reportToCards(report, { prefix, topic, placeholder = false, extr
   for (const q of arr(report.quotes, 4)) add({ kind: 'quote', title: 'Quote', text: q?.text, author: q?.author, role: q?.role, source_url: q?.source_url });
   for (const v of arr(report.videos, 4)) add({ kind: 'video', title: v?.title, href: v?.url, channel: v?.channel });
   for (const v of extraVideos) add(v);
+  for (const t of extraThreads) add(t);
   if (sources.length) add({ kind: 'sources', title: 'Sources', links: sources.map((s) => ({ title: s?.title, href: s?.url })) });
   return out;
 }
 
-export function createResearch({ emit, boards, state, usage, dataDir, claudeBin = 'claude', model = 'sonnet', timeoutMs = 15 * 60_000, maxConcurrent = 2, searchYT = searchYouTube, onJobs = () => {} }) {
+export function createResearch({ emit, boards, state, usage, dataDir, claudeBin = 'claude', model = 'sonnet', timeoutMs = 15 * 60_000, maxConcurrent = 2, searchYT = searchYouTube, reddit = null, onJobs = () => {} }) {
   const cwd = join(dataDir, 'research'); // empty folder: no project files or CLAUDE.md in the agent's context
   mkdirSync(cwd, { recursive: true });
   const jobs = new Map(); // id -> { topic, board, cardId, child, cancelled }
@@ -108,13 +113,14 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
   }
   const say = (text) => { const mid = randomUUID(); emit({ type: 'message.start', id: mid, role: 'assistant' }); emit({ type: 'message.delta', id: mid, text }); emit({ type: 'message.end', id: mid }); };
 
-  function publish({ id, topic, board, report, placeholder = false, extraVideos = [], maxVideos = 4 }) {
-    const cards = reportToCards(report, { prefix: `r${id.slice(0, 6)}`, topic, placeholder, extraVideos, maxVideos });
+  function publish({ id, topic, board, report, placeholder = false, extraVideos = [], maxVideos = 4, extraThreads = [], wantThreads = false }) {
+    const cards = reportToCards(report, { prefix: `r${id.slice(0, 6)}`, topic, placeholder, extraVideos, maxVideos, extraThreads });
     place(cards, board);
     const n = cards.filter((c) => c.kind === 'sources')[0]?.links.length || 0;
-    const v = cards.filter((c) => c.kind === 'video').length;
-    emit({ type: 'activity', id: randomUUID(), text: `RESEARCH DONE: ${topic} (${cards.length} cards, ${n} sources, ${v} videos)`, status: 'done' });
-    say(`Research on "${topic}" is ready: ${cards.length} cards from ${n} sources${v ? `, ${v} videos` : ''}.`);
+    const v = cards.filter((c) => c.kind === 'video').length, th = cards.filter((c) => c.kind === 'thread').length;
+    const threadsNote = th ? `, ${th} Reddit thread${th === 1 ? '' : 's'}` : wantThreads ? ', no Reddit threads' : '';
+    emit({ type: 'activity', id: randomUUID(), text: `RESEARCH DONE: ${topic} (${cards.length} cards, ${n} sources, ${v} videos${threadsNote})`, status: 'done' });
+    say(`Research on "${topic}" is ready: ${cards.length} cards from ${n} sources${v ? `, ${v} videos` : ''}${threadsNote}.`);
     return cards.length;
   }
 
@@ -131,7 +137,16 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
     return found.map(videoCard);
   }
 
-  function start({ topic, depth = 'standard', board: where, mock = null }) {
+  // The core's own Reddit search (official API): threads about the topic, with their top comments.
+  async function findThreads(query, want) {
+    try { return (await reddit.search(query, { limit: want })).map(threadCard); }
+    catch (err) { emit({ type: 'activity', id: randomUUID(), text: `${err.message} (${query})`.slice(0, 200), status: 'error' }); return []; }
+  }
+  const needReddit = () => { if (!reddit?.enabled) throw bad('Reddit is not set up: add OBELISK_REDDIT_CLIENT_ID and OBELISK_REDDIT_CLIENT_SECRET to .env (see README)'); };
+
+  function start({ topic, depth = 'standard', board: where, reddit: withReddit = false, mock = null }) {
+    withReddit = withReddit === true;
+    if (withReddit && !mock) needReddit();
     topic = clean(topic, MAX_TOPIC + 1);
     if (!topic) throw bad('topic required');
     if (topic.length > MAX_TOPIC) throw bad(`topic must be at most ${MAX_TOPIC} characters`);
@@ -145,7 +160,7 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
       if (!job.done) emit({ type: 'card', card: { id: cardId, kind: 'loading', title: `Researching: ${topic}`.slice(0, 80), body: job.steps.join('\n') || `Starting (${depth})...`, board } });
     };
     progress();
-    emit({ type: 'activity', id: `act-${cardId}`, text: `RESEARCH: ${topic} (${depth})`, status: 'running' });
+    emit({ type: 'activity', id: `act-${cardId}`, text: `RESEARCH: ${topic} (${depth}${withReddit ? ', with Reddit' : ''})`, status: 'running' });
     const fail = (err) => {
       if (job.done) return; job.done = true; onJobs();
       emit({ type: 'card.remove', id: cardId });
@@ -158,11 +173,13 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
       const want = VIDEO_COUNT[depth];
       let extraVideos = [];
       if (!mock) { progress('Finding videos on YouTube'); extraVideos = await findVideos(report, topic, want); }
+      let extraThreads = [];
+      if (withReddit && !mock) { progress('Finding Reddit threads'); extraThreads = await findThreads(topic, THREAD_COUNT[depth]); }
       if (job.cancelled) return fail(new Error('cancelled'));
       job.done = true; onJobs();
       emit({ type: 'card.remove', id: cardId });
       emit({ type: 'activity', id: `act-${cardId}`, text: `RESEARCH: ${topic} (${depth})`, status: 'done' });
-      publish({ id, topic, board, report, placeholder: !!mock, extraVideos, maxVideos: want });
+      publish({ id, topic, board, report, placeholder: !!mock, extraVideos, maxVideos: want, extraThreads, wantThreads: withReddit });
     };
     if (mock) { setTimeout(() => succeed(mock), 1200); return { id, board, topic }; }
 
@@ -217,8 +234,26 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
     return { board, added: cards.length, videos: cards.map((c) => ({ title: c.title.slice(0, 80), channel: c.channel })) };
   }
 
+  // Reddit only: the core searches Reddit and puts the top threads on a board. Seconds, not minutes.
+  async function threads({ query, count = 4, board: where }) {
+    needReddit();
+    query = clean(query, 150); if (!query) throw bad('query required');
+    count = Math.min(8, Math.max(1, Number(count) || 4));
+    const board = target(query, where), id = randomUUID(), act = `act-t${id.slice(0, 8)}`;
+    emit({ type: 'activity', id: act, text: `REDDIT: ${query}`, status: 'running' });
+    let found;
+    try { found = await reddit.search(query, { limit: count }); }
+    catch (err) { emit({ type: 'activity', id: act, text: `REDDIT FAILED: ${query}: ${err.message}`.slice(0, 300), status: 'error' }); throw bad(err.message, 502); }
+    const cards = [];
+    for (const t of found) { try { cards.push(sanitizeCard({ ...threadCard(t), id: `t${id.slice(0, 6)}-${cards.length}` })); } catch { /* skip */ } }
+    place(cards, board);
+    emit({ type: 'activity', id: act, text: `REDDIT: ${query} (${cards.length})`, status: cards.length ? 'done' : 'error' });
+    return { board, added: cards.length, threads: cards.map((c) => ({ title: c.title.slice(0, 80), sub: c.sub, comments: c.comments })) };
+  }
+
   return {
-    start, publish, videos,
+    start, publish, videos, threads,
+    redditReady: () => Boolean(reddit?.enabled),
     // Running jobs, for the ORB view: what is using Claude in the background, and which model.
     list: () => [...jobs.values()].filter((j) => !j.done).map(({ id, topic, board }) => ({ id, kind: 'research', label: topic, board, model })),
     // Closing a job's progress card cancels the job.

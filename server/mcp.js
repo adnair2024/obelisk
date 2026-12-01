@@ -6,6 +6,11 @@ import { createInterface } from 'node:readline';
 
 const base = new URL(process.env.OBELISK_INTERNAL_URL || 'http://127.0.0.1:8787');
 const token = process.env.OBELISK_INTERNAL_TOKEN || '';
+// Role "permit": the only tool is the permission-prompt tool (server/permit.js). Claude Code
+// calls it for every tool call that is not already allowed; the core asks the user on the HUD.
+const role = process.env.OBELISK_MCP_ROLE || 'tools';
+const context = process.env.OBELISK_PERMIT_CONTEXT || '';
+const APPROVE = { name: 'approve', description: 'Permission prompt (called by Claude Code, not the model).', inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } }, required: ['tool_name', 'input'] } };
 
 // node:http (no overall timeout): an approval-gated call may wait on a human tap.
 function core(method, path, body) {
@@ -32,6 +37,17 @@ async function handle(msg) {
   try {
     if (method === 'initialize') return ok(id, { protocolVersion: params?.protocolVersion || '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'obelisk', version: '0.1.0' } });
     if (method === 'ping') return ok(id, {});
+    if (role === 'permit') {
+      if (method === 'tools/list') return ok(id, { tools: [APPROVE] });
+      if (method === 'tools/call') {
+        let decision;
+        try {
+          const r = await core('POST', '/internal/permit', { context, tool_name: params?.arguments?.tool_name, input: params?.arguments?.input || {} });
+          decision = r.body?.behavior ? r.body : { behavior: 'deny', message: r.body?.error || 'approval failed' };
+        } catch (err) { decision = { behavior: 'deny', message: `approval failed: ${err.message}` }; }
+        return ok(id, { content: [{ type: 'text', text: JSON.stringify(decision) }] });
+      }
+    }
     if (method === 'tools/list') { const r = await core('GET', '/internal/tools'); return ok(id, { tools: r.body.tools || [] }); }
     if (method === 'tools/call') {
       const r = await core('POST', '/internal/tool', { name: params?.name, arguments: params?.arguments || {} });

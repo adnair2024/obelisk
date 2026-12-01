@@ -239,14 +239,18 @@ addEventListener('pointerdown', (e) => { if (!menu.hidden && !menu.contains(e.ta
 
 // ---- research launcher: web research or YouTube-only, onto this board or a new one ----
 const rmenu = $('#research-menu');
-const rstate = { mode: 'web', depth: 'standard', target: 'current' };
+const rstate = { mode: 'web', depth: 'standard', target: 'current', reddit: 'off' };
 function syncResearchMenu() {
+  // Reddit controls appear only once the core has Reddit API keys (OBELISK_REDDIT_CLIENT_ID / _SECRET).
+  const redditOn = !!ctl?.reddit;
+  for (const n of rmenu.querySelectorAll('.needs-reddit')) n.hidden = !redditOn;
+  if (!redditOn) { if (rstate.mode === 'reddit') rstate.mode = 'web'; rstate.reddit = 'off'; }
   for (const b of rmenu.querySelectorAll('.seg button')) b.classList.toggle('on', rstate[b.parentElement.dataset.key] === b.dataset.value);
-  const fromFiles = rstate.mode === 'files';
   $('#rm-depth').hidden = rstate.mode !== 'web';
+  const fromFiles = rstate.mode === 'files';
   $('#rm-target').hidden = $('#rm-target-head').hidden = fromFiles; // an analysis answers on the board whose files it read
-  $('#rm-topic').placeholder = { web: 'Topic, e.g. heat pumps in Europe', videos: 'Search YouTube for...', files: 'Ask about the files, e.g. best vampire build for 300 points' }[rstate.mode];
-  $('#rm-go').textContent = { web: 'START RESEARCH', videos: 'FIND VIDEOS', files: 'ANALYSE FILES' }[rstate.mode];
+  $('#rm-topic').placeholder = { web: 'Topic, e.g. heat pumps in Europe', videos: 'Search YouTube for...', files: 'Ask about the files, e.g. best vampire build for 300 points', reddit: 'Search Reddit for...' }[rstate.mode];
+  $('#rm-go').textContent = { web: 'START RESEARCH', videos: 'FIND VIDEOS', files: 'ANALYSE FILES', reddit: 'FIND THREADS' }[rstate.mode];
   $('#rm-board').textContent = boardList.find((b) => b.id === activeBoard)?.name || 'this board';
   if (fromFiles) {
     const here = [...cards.values()].filter((c) => c.data.kind === 'file' && boardOf(c.data) === activeBoard).length;
@@ -263,7 +267,7 @@ rmenu.addEventListener('click', (e) => {
 });
 $('#research-open').addEventListener('click', () => {
   if (!rmenu.hidden) return closeResearch();
-  closeBoardMenu(); $('#rm-error').hidden = true; syncResearchMenu(); rmenu.hidden = false; $('#rm-topic').focus();
+  closeBoardMenu(); closeCardMenu(); $('#rm-error').hidden = true; syncResearchMenu(); rmenu.hidden = false; $('#rm-topic').focus();
 });
 function closeResearch() { rmenu.hidden = true; }
 $('#rm-cancel').addEventListener('click', closeResearch);
@@ -273,8 +277,9 @@ rmenu.addEventListener('submit', async (e) => {
   const go = $('#rm-go'); go.disabled = true;
   try {
     const board = rstate.target === 'new' ? 'new' : undefined;
-    if (rstate.mode === 'web') await request('POST', '/api/research', { topic, depth: rstate.depth, board });
+    if (rstate.mode === 'web') await request('POST', '/api/research', { topic, depth: rstate.depth, board, reddit: rstate.reddit === 'on' });
     else if (rstate.mode === 'files') await request('POST', '/api/analysis', { question: topic });
+    else if (rstate.mode === 'reddit') await request('POST', '/api/reddit', { query: topic, count: 4, board });
     else await request('POST', '/api/videos', { query: topic, count: 4, board });
     $('#rm-topic').value = ''; closeResearch();
   } catch (err) { $('#rm-error').textContent = err.message; $('#rm-error').hidden = false; }
@@ -282,6 +287,75 @@ rmenu.addEventListener('submit', async (e) => {
 });
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && !rmenu.hidden) closeResearch(); });
 addEventListener('pointerdown', (e) => { if (!rmenu.hidden && !rmenu.contains(e.target) && e.target.id !== 'research-open') closeResearch(); });
+
+// ---- + CARD: add a card by hand, on the board on screen ----
+// The core validates it like any other card (POST /api/cards).
+const cmenu = $('#card-menu');
+const cstate = { kind: 'note' };
+const pad2 = (n) => String(n).padStart(2, '0');
+const localStamp = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+// Per kind: the fields to show, and how they become the card. Titles left empty get a default.
+const CARD_FORMS = {
+  note: { fields: [['text', 'textarea', 'Write a note']], title: 'Note', body: (v) => ({ text: v.text }) },
+  todo: { fields: [['tasks', 'textarea', 'One item per line']], title: 'List', body: (v) => ({ tasks: v.tasks.split('\n').map((s) => s.trim()).filter(Boolean) }) },
+  stat: { fields: [['value', 'text', 'Value, e.g. 72'], ['unit', 'text', 'Unit, e.g. kg (optional)'], ['caption', 'text', 'Caption (optional)']], body: (v) => ({ value: v.value, unit: v.unit, caption: v.caption }) },
+  link: { fields: [['href', 'url', 'https://...'], ['summary', 'text', 'What it is (optional)']], title: (v) => hostOf(/^https?:\/\//i.test(v.href) ? v.href : `https://${v.href}`), body: (v) => ({ href: /^https?:\/\//i.test(v.href) ? v.href : `https://${v.href}`, summary: v.summary }) },
+  timer: { fields: [['minutes', 'number', 'Minutes, e.g. 25']], title: (v) => `${v.minutes} min timer`, body: (v) => ({ seconds: Math.round(Number(v.minutes) * 60) }) },
+  countdown: { fields: [['at', 'datetime-local', ''], ['caption', 'text', 'Caption (optional)']], body: (v) => ({ at: v.at, caption: v.caption }) },
+  counter: { fields: [['goal', 'number', 'Goal (optional)'], ['unit', 'text', 'Unit, e.g. glasses (optional)'], ['daily', 'checkbox', 'Reset every day']], title: 'Counter', body: (v) => ({ goal: v.goal, unit: v.unit, daily: v.daily }) },
+};
+function syncCardMenu() {
+  for (const b of cmenu.querySelectorAll('.seg button')) b.classList.toggle('on', cstate[b.parentElement.dataset.key] === b.dataset.value);
+  $('#cm-where').textContent = `ON ${(boardList.find((b) => b.id === activeBoard)?.name || 'this board').toUpperCase()}`;
+  const box = $('#cm-fields'); box.replaceChildren();
+  for (const [key, type, ph] of CARD_FORMS[cstate.kind].fields) {
+    let input;
+    if (type === 'checkbox') {
+      const label = el('label', 'cm-check'); input = el('input'); input.type = 'checkbox'; input.dataset.key = key;
+      label.append(input, el('span', '', ph)); box.append(label); continue;
+    }
+    if (type === 'textarea') { input = el('textarea', 'cm-input'); input.rows = 4; }
+    else {
+      input = el('input', 'cm-input'); input.type = type === 'url' ? 'text' : type; // links: "example.com" is fine, https is added
+      if (type === 'url') { input.inputMode = 'url'; input.autocapitalize = 'off'; input.spellcheck = false; }
+      if (type === 'number') { input.min = '0'; input.step = 'any'; input.inputMode = 'decimal'; }
+      if (type === 'datetime-local') { input.value = localStamp(new Date(Date.now() + 24 * 3600_000)); input.min = localStamp(new Date()); }
+    }
+    input.placeholder = ph; input.setAttribute('aria-label', ph || key); input.dataset.key = key;
+    box.append(input);
+  }
+}
+function closeCardMenu() { cmenu.hidden = true; }
+cmenu.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg button'); if (!b) return;
+  cstate[b.parentElement.dataset.key] = b.dataset.value; $('#cm-error').hidden = true; syncCardMenu();
+  (cmenu.querySelector('#cm-fields [data-key]') || $('#cm-title')).focus();
+});
+$('#card-open').addEventListener('click', () => {
+  if (!cmenu.hidden) return closeCardMenu();
+  closeBoardMenu(); closeResearch(); $('#cm-error').hidden = true; syncCardMenu(); cmenu.hidden = false; $('#cm-title').focus();
+});
+$('#cm-cancel').addEventListener('click', closeCardMenu);
+cmenu.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = CARD_FORMS[cstate.kind], v = {};
+  for (const i of cmenu.querySelectorAll('#cm-fields [data-key]')) v[i.dataset.key] = i.type === 'checkbox' ? i.checked : i.value.trim();
+  const fail = (msg) => { $('#cm-error').textContent = msg; $('#cm-error').hidden = false; };
+  if (cstate.kind === 'stat' && !v.value) return fail('Give it a value.');
+  if (cstate.kind === 'link' && !v.href) return fail('Paste a link.');
+  if (cstate.kind === 'timer' && !(Number(v.minutes) > 0)) return fail('How many minutes?');
+  let title = $('#cm-title').value.trim();
+  if (!title) title = typeof form.title === 'function' ? form.title(v) : form.title || '';
+  if (!title) { $('#cm-title').focus(); return fail('Give it a title.'); }
+  const go = $('#cm-go'); go.disabled = true;
+  try {
+    await request('POST', '/api/cards', { kind: cstate.kind, title, board: activeBoard, ...form.body(v) });
+    $('#cm-title').value = ''; closeCardMenu();
+  } catch (err) { fail(err.message); }
+  finally { go.disabled = false; }
+});
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !cmenu.hidden) closeCardMenu(); });
+addEventListener('pointerdown', (e) => { if (!cmenu.hidden && !cmenu.contains(e.target) && e.target.id !== 'card-open') closeCardMenu(); });
 
 // ---- files: text files on a board, and lines from each file to the cards that use it ----
 // A file card is made by an upload only. A card is linked to a file when its `uses` lists the
@@ -470,7 +544,7 @@ function fillCard(node, card, full = false) {
   tickers.delete(node);
   const head = el('header', 'card-head');
   const redundant = String(card.title || '').toLowerCase().includes(card.kind);
-  const tag = { todo: 'list' }[card.kind] || card.kind;
+  const tag = { todo: 'list', thread: 'reddit' }[card.kind] || card.kind;
   head.append(el('span', 'card-title', card.title || card.kind), card.placeholder ? el('span', 'card-tag mock', 'MOCK') : el('span', 'card-tag', redundant || String(card.title || '').toLowerCase().includes(tag) ? '' : tag));
   const body = el('div', 'card-body');
   node.classList.forEach((c) => c.startsWith('kind-') && node.classList.remove(c));
@@ -535,6 +609,22 @@ function fillCard(node, card, full = false) {
         list.append(li);
       }
       body.append(list);
+      break;
+    }
+    case 'thread': { // a Reddit thread found by research: what people there say
+      const href = safeUrl(card.href);
+      const meta = el('div', 'thread-meta');
+      meta.append(el('span', 'thread-sub', `r/${card.sub || 'reddit'}`));
+      if (card.comments) meta.append(el('span', 'thread-count', String(card.comments)));
+      body.append(meta);
+      if (card.summary) body.append(el('div', 'thread-sum', String(card.summary)));
+      if (Array.isArray(card.top) && card.top.length) {
+        body.append(el('div', 'thread-head', 'TOP COMMENTS'));
+        const ul = el('ul', 'thread-points');
+        for (const t of card.top) ul.append(el('li', '', String(t)));
+        body.append(ul);
+      }
+      if (href) body.append(extLink(href, 'src-link', 'OPEN ON REDDIT ↗'));
       break;
     }
     case 'chart':

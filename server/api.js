@@ -2,6 +2,11 @@
 import { listSessions, publicSession } from './sessions.js';
 import { steerSession } from './tools.js';
 import { MAX_FILE } from './files.js';
+import { randomBytes } from 'node:crypto';
+import { sanitizeCard } from './events.js';
+
+// Kinds a person can add by hand from the HUD (+ CARD). Validated like any model card.
+export const MANUAL_KINDS = ['note', 'todo', 'stat', 'link', 'article', 'quote', 'media', 'timer', 'stopwatch', 'countdown', 'counter', 'clock'];
 
 const MAX_BODY = 256 * 1024;
 
@@ -58,7 +63,18 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
 
     ['DELETE', /^\/api\/cards\/([\w.-]{1,64})$/, async ({ m }) => { research?.cancelCard(m[1]); analysis?.cancelCard(m[1]); emit({ type: 'card.remove', id: m[1] }); return { body: { ok: true } }; }],
     ['POST', /^\/api\/analysis$/, async ({ body }) => ({ code: 202, body: analysis.start({ question: body.question, board: body.board }) })],
-    ['POST', /^\/api\/research$/, async ({ body }) => ({ code: 202, body: research.start({ topic: body.topic, depth: body.depth || 'standard', board: body.board }) })],
+    ['POST', /^\/api\/research$/, async ({ body }) => ({ code: 202, body: research.start({ topic: body.topic, depth: body.depth || 'standard', board: body.board, reddit: body.reddit === true }) })],
+    // A card added by hand: a fresh id, the board on screen unless one is given.
+    ['POST', /^\/api\/cards$/, async ({ body }) => {
+      if (!MANUAL_KINDS.includes(body.kind)) throw Object.assign(new Error(`kind must be one of ${MANUAL_KINDS.join(', ')}`), { code: 400 });
+      const id = `m${randomBytes(4).toString('hex')}`;
+      let card; try { card = sanitizeCard({ ...body, id, uses: undefined }); } catch (err) { throw Object.assign(err, { code: 400 }); }
+      if (!String(card.title || '').trim()) throw Object.assign(new Error('title required'), { code: 400 });
+      card.board = boards.target(body.board, id);
+      emit({ type: 'card', card });
+      return { code: 201, body: { card } };
+    }],
+    ['POST', /^\/api\/reddit$/, async ({ body }) => ({ body: await research.threads({ query: body.query, count: body.count, board: body.board }) })],
     ['POST', /^\/api\/videos$/, async ({ body }) => ({ body: await research.videos({ query: body.query, count: body.count, board: body.board }) })],
     // Buttons and edits on live cards (pause, +1m, lap, check an item, +1...). The brain does the same through card_control.
     ['POST', /^\/api\/cards\/([\w.-]{1,64})\/action$/, async ({ m, body }) => ({ body: { card: live.act(m[1], String(body.action ?? ''), { seconds: body.seconds, text: body.text, item: body.item, value: body.value }) } })],

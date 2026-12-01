@@ -12,7 +12,8 @@ import { createLocalProvider } from './providers/local.js';
 import { createHybridProvider } from './providers/hybrid.js';
 import { parseCommand } from './commands.js';
 import { leftoverKeys } from './env.js';
-import { openStore, runSummary } from './store.js';
+import { openStore, runSummary, TERMINAL } from './store.js';
+import { decide, APPROVAL_TIMEOUT_MS } from './permit.js';
 import { createGate, safeEqual } from './security.js';
 import { createMemory } from './memory.js';
 import { createUsage } from './usage.js';
@@ -21,6 +22,7 @@ import { createTools } from './tools.js';
 import { createLive } from './live.js';
 import { createBoards } from './boards.js';
 import { createResearch } from './research.js';
+import { createReddit } from './reddit.js';
 import { createFiles } from './files.js';
 import { createAnalysis } from './analysis.js';
 import { createApi, readJson } from './api.js';
@@ -80,7 +82,7 @@ let activeBrain = providerName === 'hybrid' ? (brainMode === 'claude' ? 'claude'
 const modelOf = { claude: process.env.OBELISK_CLAUDE_MODEL || 'haiku', local: process.env.OBELISK_LOCAL_MODEL || 'qwen3:8b', mock: 'demo', analysis: process.env.OBELISK_ANALYSIS_MODEL || 'sonnet' };
 // jobs: background Claude work (research, file analysis) and the model each uses, for the ORB view.
 const backgroundJobs = () => [...research.list(), ...analysis.list()];
-const control = () => ({ hybrid: providerName === 'hybrid', mode: brainMode, auto_until: autoUntil > Date.now() ? autoUntil : 0, active: activeBrain, model: modelOf[activeBrain] || '', models: providerName === 'hybrid' ? { local: modelOf.local, claude: modelOf.claude } : { [providerName]: modelOf[providerName] || '' }, analysis_model: modelOf.analysis, jobs: backgroundJobs() });
+const control = () => ({ hybrid: providerName === 'hybrid', mode: brainMode, auto_until: autoUntil > Date.now() ? autoUntil : 0, active: activeBrain, model: modelOf[activeBrain] || '', models: providerName === 'hybrid' ? { local: modelOf.local, claude: modelOf.claude } : { [providerName]: modelOf[providerName] || '' }, analysis_model: modelOf.analysis, jobs: backgroundJobs(), reddit: reddit.enabled });
 function setActive(b) { if (b !== activeBrain) { activeBrain = b; pushControl(); } }
 function pushControl() { emit({ type: 'control', control: control() }); }
 function setAuto(ms) {
@@ -89,14 +91,24 @@ function setAuto(ms) {
 }
 function setBrain(mode) { brainMode = mode; store.setKV('brainMode', mode); activeBrain = mode === 'claude' ? 'claude' : 'local'; pushControl(); }
 
-function requestApproval({ action, detail }) {
+// timeoutMs/signal (permission prompts from Claude Code children): the approval resolves
+// 'timeout' when nobody answers, and is withdrawn (false) when the asker goes away.
+function requestApproval({ action, detail, timeoutMs = 0, signal = null }) {
   if (AUTO_ACTIONS.has(action) && Date.now() < autoUntil && !turnTaint.tainted && autoUsed < AUTO_CAP) {
     autoUsed++;
     emit({ type: 'activity', id: randomUUID(), text: `AUTO-APPROVED (${autoUsed}/${AUTO_CAP}): ${detail.slice(0, 160)}`, status: 'done' });
     return Promise.resolve(true);
   }
   const id = randomUUID();
-  return new Promise((done) => { pending.set(id, done); emit({ type: 'approval.request', id, action, detail }); });
+  return new Promise((done) => {
+    let timer = null;
+    const finish = (v) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); done(v); };
+    const onAbort = () => { if (pending.delete(id)) { emit({ type: 'approval.resolved', id, approved: false }); finish(false); } };
+    pending.set(id, finish);
+    emit({ type: 'approval.request', id, action, detail });
+    if (timeoutMs) timer = setTimeout(() => { if (pending.delete(id)) { emit({ type: 'approval.resolved', id, approved: false }); finish('timeout'); } }, timeoutMs);
+    if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort); }
+  });
 }
 function resolveApproval(id, approved) {
   const done = pending.get(id); if (!done) return false;
@@ -105,8 +117,11 @@ function resolveApproval(id, approved) {
 
 const usage = createUsage({ store, emit });
 state.usage = usage.get();
+// Connector writes (send, create, delete...) from the brain: ask on the HUD (default), or "off" to let them through, logged.
+const CONNECTOR_WRITES = /^(off|false|0|no)$/i.test(process.env.OBELISK_CONNECTOR_APPROVAL || '') ? 'allow' : 'ask';
+const internalUrl = `http://127.0.0.1:${PORT}`; // Claude Code children call back here (MCP tools, permission prompts)
 const runs = createRunExecutor({
-  store, emit, usage, projectsRoot, dataDir,
+  store, emit, usage, projectsRoot, dataDir, internalUrl, internalToken,
   claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude',
   model: process.env.OBELISK_RUN_MODEL || 'sonnet', // coding runs: stronger default; override per run
   timeoutMs: Number(process.env.OBELISK_RUN_TIMEOUT_MIN || 30) * 60_000,
@@ -115,16 +130,18 @@ const runs = createRunExecutor({
 const live = createLive({ state, emit });
 live.start(); // marks anything that ended while the core was off, then watches deadlines
 const boards = createBoards({ state, emit, store });
-const research = createResearch({ emit, boards, state, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_RESEARCH_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_RESEARCH_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
+const reddit = createReddit(); // off unless OBELISK_REDDIT_CLIENT_ID / _SECRET are set
+const research = createResearch({ emit, boards, state, usage, dataDir, reddit, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_RESEARCH_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_RESEARCH_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
 files = createFiles({ dataDir, state, emit, boards });
 const analysis = createAnalysis({ emit, boards, state, files, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_ANALYSIS_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_ANALYSIS_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
-const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, analysis, cards: () => state.cards });
+const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, analysis, cards: () => state.cards, said: () => turnText });
 
 // --- taint: has this turn read anything an outsider could have written? ------------------
 // Auto-approve is refused for the rest of a turn once it has. Only tools that return nothing
 // external (or only our own data) leave a turn clean.
 const CLEAN_TOOLS = new Set(['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'analyze_files', 'usage', 'list_projects', 'memory_remember', 'ask_claude']);
 let turnTaint = { tainted: false };
+let turnText; // the user's message for the turn running now: board arguments must come from it
 const tools = {
   definitions: () => rawTools.definitions(),
   async call(name, args, ctx) { const r = await rawTools.call(name, args, ctx); if (!CLEAN_TOOLS.has(name)) turnTaint.tainted = true; return r; },
@@ -133,12 +150,12 @@ const tools = {
 // --- provider --------------------------------------------------------------
 const providers = {
   mock: () => createMockProvider({ research }),
-  claude: () => createClaudeProvider({ internalUrl: `http://127.0.0.1:${PORT}`, internalToken, dataDir, usage }),
+  claude: () => createClaudeProvider({ internalUrl, internalToken, dataDir, usage }),
   local: () => makeLocal(),
   hybrid: () => createHybridProvider({ local: makeLocal(HYBRID_TOOLS), claude: providers.claude(), getMode: () => brainMode, onBrain: setActive }),
 };
 // A small model does better with fewer tools; the rest is reached by escalating to Claude.
-const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'analyze_files', 'list_files', 'find_in_files', 'read_file', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
+const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'reddit_search', 'analyze_files', 'list_files', 'find_in_files', 'read_file', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
 function makeLocal(defaultAllow) {
   const env = process.env.OBELISK_LOCAL_TOOLS;
   return createLocalProvider({
@@ -159,7 +176,7 @@ function runTurn(text, { voice = false } = {}) {
   emit({ type: 'message.end', id });
   queue = queue.then(async () => {
     emit({ type: 'status', busy: true });
-    turnTaint = { tainted: false };
+    turnTaint = { tainted: false }; turnText = text;
     let cmd = parseCommand(text);
     if (cmd?.type === 'board' && cmd.name && !boards.find(cmd.name)) cmd = null; // not a board we have: the model decides what was meant
     if (cmd) { // handled by the core itself; no model sees it
@@ -174,7 +191,8 @@ function runTurn(text, { voice = false } = {}) {
       else { setBrain(cmd.mode); say({ auto: 'Local first, Claude when needed.', claude: 'Everything goes to Claude now.', local: 'Local only: I will not use Claude.' }[cmd.mode]); }
       emit({ type: 'status', busy: false }); return;
     }
-    try { await provider.handle(text, { emit, requestApproval, voice }); }
+    // The model is told which board is on screen (the user sees only their own words).
+    try { await provider.handle(`${text}\n\n${boards.onScreen()}`, { emit, requestApproval, voice }); }
     catch (err) { emit({ type: 'activity', id: randomUUID(), text: `Agent error: ${err.message}`, status: 'error' }); }
     emit({ type: 'status', busy: false });
   });
@@ -207,6 +225,21 @@ async function internal(req, res, url) {
     if (!ctx) return json(res, 200, { ok: false, error: 'no active turn' });
     try { return json(res, 200, { ok: true, result: await tools.call(name, args, ctx) }); }
     catch (err) { return json(res, 200, { ok: false, error: err.message }); }
+  }
+  if (url.pathname === '/internal/permit' && req.method === 'POST') {
+    const { context, tool_name: tool, input } = await readJson(req);
+    const gone = new AbortController(); // the child exited (run ended or was cancelled): withdraw the card
+    res.on('close', () => { if (!res.writableEnded) gone.abort(); });
+    const args = input && typeof input === 'object' ? input : {};
+    const decision = await decide({
+      context: String(context || ''), tool: String(tool || ''), input: args,
+      ask: ({ action, detail }) => requestApproval({ action, detail, timeoutMs: APPROVAL_TIMEOUT_MS, signal: gone.signal }),
+      taint: () => { turnTaint.tainted = true; },
+      connectorWrites: CONNECTOR_WRITES,
+      log: (text) => emit({ type: 'activity', id: randomUUID(), text: text.slice(0, 300), status: 'done' }),
+      runInfo: (id) => { const r = store.getRun(id); return r && { project: r.project, done: TERMINAL.has(r.status) }; },
+    });
+    return json(res, 200, decision);
   }
   json(res, 404, { error: 'not found' });
 }
@@ -250,6 +283,8 @@ server.listen(PORT, HOST, () => {
     const h = new URL(process.env.OBELISK_LOCAL_URL || 'http://127.0.0.1').hostname;
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(h)) console.warn(`NOTE: your messages go to ${h}, which is not this machine.`);
   }
+  if (CONNECTOR_WRITES === 'allow') console.log('connector approvals: off (sends, creates and deletes through your connectors run without asking; each is logged)');
+  provider.warm?.(); // Claude brain: started now so connectors are connected before the first message
   if (staleRuns) console.log(`marked ${staleRuns} interrupted run(s) as failed.`);
   if (HOST !== '127.0.0.1') console.warn(`WARNING: bound to ${HOST}. Expose only via the tailnet; set OBELISK_ALLOWED_HOSTS.`);
   const keys = leftoverKeys();

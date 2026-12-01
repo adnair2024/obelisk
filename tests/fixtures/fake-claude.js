@@ -38,12 +38,33 @@ if (args.includes('--input-format')) {
     out(limits); result('done');
   });
 } else {
+  // FAKE_MODE=permit: ask the permission-prompt tool (as Claude Code does for a tool call outside
+  // the allowlist) for each command in the prompt ("cmd: a | cmd: b"), and report the decisions.
+  async function permitMode(prompt) {
+    const tool = args[args.indexOf('--permission-prompt-tool') + 1];
+    const server = /^mcp__(.+)__approve$/.exec(tool || '')?.[1];
+    const cfg = server && JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers[server];
+    if (!cfg || !args.includes('--disallowedTools')) { result('no permission prompt tool'); return; }
+    const mcp = spawn(cfg.command, cfg.args, { env: { ...process.env, ...cfg.env }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const waiters = new Map(); let nextId = 1;
+    createInterface({ input: mcp.stdout }).on('line', (l) => { const m = JSON.parse(l); waiters.get(m.id)?.(m); });
+    const rpc = (method, params) => new Promise((res) => { const id = nextId++; waiters.set(id, res); mcp.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}
+`); });
+    await rpc('initialize', { protocolVersion: '2024-11-05' });
+    const decisions = [];
+    for (const command of [...prompt.matchAll(/cmd: ([^|]+)/g)].map((m) => m[1].trim())) {
+      const r = await rpc('tools/call', { name: 'approve', arguments: { tool_name: 'Bash', input: { command }, tool_use_id: `t${decisions.length}` } });
+      decisions.push(JSON.parse(r.result.content[0].text).behavior);
+    }
+    mcp.kill(); out(limits); result(`decisions=${decisions.join(',')}`);
+  }
   let prompt = '';
   process.stdin.on('data', (d) => { prompt += d; });
   process.stdin.on('end', () => {
     out({ type: 'system', subtype: 'init', model: 'fake-model' });
     if (mode === 'fail') { process.stderr.write('boom: simulated failure'); process.exit(2); }
     if (mode === 'hang') { setInterval(() => {}, 1000); return; }
+    if (mode === 'permit') return permitMode(prompt);
     if (mode === 'question') { assistant({ type: 'tool_use', name: 'Read', input: { file_path: 'a.txt' } }); assistant({ type: 'text', text: 'Which file should I edit?' }); out(limits); return result('Which file should I edit?'); }
     assistant({ type: 'tool_use', id: 't1', name: 'Write', input: { file_path: 'hello.txt' } });
     writeFileSync('hello.txt', 'hi\n');
