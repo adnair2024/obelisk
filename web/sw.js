@@ -1,8 +1,8 @@
 // Service worker: makes the shell load instantly and survive offline.
 // Network-first with a short timeout for static files, cache as fallback.
 // /api/* and /events are authenticated and live: never intercepted, never cached.
-const VERSION = 'obelisk-shell-v14';
-const SHELL = ['/', '/index.html', '/tokens.css', '/styles.css', '/dash.css', '/app.js', '/api.js', '/dash.js', '/orb.js', '/voice.js', '/live.js', '/chart.js', '/manifest.webmanifest', '/icon.svg'];
+const VERSION = 'obelisk-shell-v16';
+const SHELL = ['/', '/index.html', '/tokens.css', '/styles.css', '/dash.css', '/app.js', '/api.js', '/dash.js', '/orb.js', '/voice.js', '/live.js', '/chart.js', '/markdown.js', '/manifest.webmanifest', '/icon.svg'];
 const NETWORK_TIMEOUT_MS = 2500;
 
 self.addEventListener('install', (e) => {

@@ -503,7 +503,7 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
   assert.equal(await tools.call('find_in_files', { query: 'elsewhere' }, ctx), '1 match(es):\nother.md:1 # elsewhere');
   assert.match(await tools.call('read_file', { file: 'equipment.json', key: 'wood staff' }, ctx), /> Wood Staff\n---\n\{\n "classes": \[\n {2}"Vampire"/);
   await assert.rejects(tools.call('read_file', { file: 'equipment.json', key: 'Axe' }, ctx), /no key "Axe"/);
-  await assert.rejects(tools.call('read_file', { file: 'other.md', key: 'x' }, ctx), /not a JSON/);
+  await assert.rejects(tools.call('read_file', { file: 'other.md', key: 'x' }, ctx), /has no records/); // a heading with nothing under it
   assert.match(await tools.call('analyze_files', { question: 'what can a vampire wield?' }, ctx), /"started":true,"files":2,"board":"empty"/, 'the board on screen has no files of its own: all files');
 });
 test('permit: connector reads pass (and taint), writes ask, built-ins refused; runs always ask', async () => {
@@ -632,4 +632,57 @@ test('reddit_search is offered to the brain only when Reddit is set up', async (
   const mk = (ready) => createTools({ memory: createMemory(join(tmp(), 'm')), runs: {}, store: {}, usage: { get: () => ({}) }, emit: () => {}, research: { redditReady: () => ready } });
   assert.ok(!mk(false).definitions().some((d) => d.name === 'reddit_search'));
   assert.ok(mk(true).definitions().some((d) => d.name === 'reddit_search'));
+});
+
+test('records: CSV rows, JSON entries and Markdown sections can be searched and read one at a time', async () => {
+  const { parseCsv, csvObjects, recordsOf } = await import('../server/records.js');
+  const { createFiles, describeText } = await import('../server/files.js');
+  const { createBoards } = await import('../server/boards.js');
+  const csv = 'name,slot,notes\r\nWood Staff,weapon,"cheap, common"\nIron "Pot",head,"line one\nline two"\nWood Staff,weapon,again\n\n';
+  assert.deepEqual(parseCsv(csv).rows[1], ['Wood Staff', 'weapon', 'cheap, common'], 'quoted commas stay in one field');
+  assert.deepEqual(csvObjects(csv)[1], { name: 'Iron "Pot"', slot: 'head', notes: 'line one\nline two' }, 'quotes and newlines inside a field');
+  assert.equal(parseCsv('a;b;c\n1;2;3').sep, ';'); assert.equal(parseCsv('a\tb\n1\t2').sep, '\t');
+  assert.deepEqual(recordsOf(csv, 'csv').map(([k]) => k), ['Wood Staff', 'Iron "Pot"', 'Wood Staff (2)'], 'keyed by the first column, repeats numbered');
+  assert.equal(describeText(csv, 'csv').summary, '3 rows · 3 columns: name, slot, notes');
+  assert.deepEqual(recordsOf('[{"name":"A","x":1},{"id":7},{"q":2}]', 'json').map(([k]) => k), ['A', '7', '#3'], 'array items by name/id, else position');
+  assert.deepEqual(recordsOf('# Moves\nslash\n## Scrolls\nfire\n', 'markdown'), [['Moves', 'slash'], ['Scrolls', 'fire']]);
+  assert.equal(recordsOf('not json', 'json'), null); assert.equal(recordsOf('a: 1', 'yaml'), null);
+
+  // the brain's tools: a CSV row by its first column, with column names; search finds rows
+  const kv = new Map(); const state = emptyState(); const emit = (e) => applyEvent(state, e);
+  const boards = createBoards({ state, emit, store: { getKV: (k) => kv.get(k) ?? null, setKV: (k, v) => kv.set(k, v) } });
+  const files = createFiles({ dataDir: tmp(), state, emit, boards });
+  files.upload({ name: 'gear.csv', bytes: Buffer.from(csv) });
+  files.upload({ name: 'guide.md', bytes: Buffer.from('# Intro\nhello\n# Vampire\ndrink blood\n') });
+  const tools = createTools({ memory: createMemory(join(tmp(), 'm')), runs: {}, store: {}, usage: { get: () => ({}) }, emit, live: {}, boards, research: {}, files, cards: () => state.cards });
+  const found = await tools.call('find_in_files', { query: 'head' });
+  assert.match(found, /gear\.csv > Iron "Pot"/);
+  const row = await tools.call('read_file', { file: 'gear.csv', key: 'iron "pot"' });
+  assert.match(row, /"slot": "head"/); assert.ok(row.includes(String.raw`"notes": "line one\nline two"`), 'the newline inside the field survives');
+  assert.match(await tools.call('read_file', { file: 'guide.md', key: 'Vampire' }), /drink blood/);
+  await assert.rejects(tools.call('read_file', { file: 'gear.csv', key: 'Bronze' }), /no row "Bronze"/);
+});
+
+test('analysis: a CSV also goes to the analyst as rows with their column names', async () => {
+  const { createAnalysis } = await import('../server/analysis.js');
+  const { createFiles } = await import('../server/files.js');
+  const { createBoards } = await import('../server/boards.js');
+  const { readFileSync: rf } = await import('node:fs');
+  const kv = new Map(); const state = emptyState(); const events = []; const emit = (e) => { applyEvent(state, e); events.push(e); };
+  const boards = createBoards({ state, emit, store: { getKV: (k) => kv.get(k) ?? null, setKV: (k, v) => kv.set(k, v) } });
+  const dataDir = tmp(); const files = createFiles({ dataDir, state, emit, boards });
+  const f = files.upload({ name: 'gear.csv', bytes: Buffer.from('name,slot\nWood Staff,weapon\n"Iron, Pot",head\n') });
+  const fake = join(tmp(), 'fake.js'), seen = join(tmp(), 'seen.json');
+  writeFileSync(fake, `const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ files: fs.readdirSync('files').sort(), twin: fs.readFileSync('files/gear.csv.rows.jsonl', 'utf8') }));
+const report = { title: 'T', summary: 's', files_used: ['gear.csv.rows.jsonl'], cards: [] };
+process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '\\x60\\x60\\x60json\\n' + JSON.stringify(report) + '\\n\\x60\\x60\\x60' })));`);
+  const j = createAnalysis({ emit, boards, state, files, dataDir, claudeBin: fake }).start({ question: 'which slot is the pot?' });
+  assert.equal(j.files, 1, 'the twin is not counted as another file');
+  for (let i = 0; i < 200 && !events.some((e) => e.type === 'arrange'); i++) await new Promise((r) => setTimeout(r, 25));
+  const s = JSON.parse(rf(seen, 'utf8'));
+  assert.deepEqual(s.files, ['gear.csv', 'gear.csv.rows.jsonl']);
+  assert.deepEqual(s.twin.split('\n').map((l) => JSON.parse(l)), [{ name: 'Wood Staff', slot: 'weapon' }, { name: 'Iron, Pot', slot: 'head' }]);
+  const answer = Object.values(state.cards).find((c) => c.id.startsWith(`a${j.id.slice(0, 6)}`));
+  assert.deepEqual(answer.uses, [f.id], 'citing the twin links the original file');
 });

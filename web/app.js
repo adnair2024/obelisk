@@ -7,6 +7,7 @@ import { createVoice } from './voice.js';
 import { createOrb } from './orb.js';
 import { LIVE_KINDS, renderLive, isRinging, chime } from './live.js';
 import { renderChart } from './chart.js';
+import { renderMarkdown } from './markdown.js';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, text) => {
@@ -113,21 +114,29 @@ const markUnread = (key, panel) => { if (layout[key] === 'closed' && !matchMedia
 
 // ---- messages / activity / approvals ---------------------------------
 const msgBodies = new Map();
+// Replies are Markdown (rendered safely, see markdown.js); your own messages stay plain text.
 function addMessage(id, role) {
   const m = el('div', `msg ${role}${role === 'assistant' ? ' streaming' : ''}`);
-  const body = el('span', 'body');
+  const md = role === 'assistant';
+  const body = el(md ? 'div' : 'span', md ? 'body md' : 'body');
   m.append(el('span', 'who', role === 'user' ? 'YOU' : 'OBELISK'), body);
   messagesEl.append(m);
-  msgBodies.set(id, { m, body });
+  msgBodies.set(id, { m, body, md, raw: '', frame: 0 });
   if (role === 'assistant') markUnread('chat', $('#chat-panel'));
   return body;
 }
 const stick = (box) => { box.scrollTop = box.scrollHeight; };
 function appendText(id, text) {
   const b = msgBodies.get(id); if (!b) return;
-  const atEnd = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 60;
-  b.body.textContent += text;
-  if (atEnd) stick(messagesEl);
+  b.raw += text;
+  if (!b.md) { const atEnd = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 60; b.body.textContent = b.raw; if (atEnd) stick(messagesEl); return; }
+  if (b.frame) return; // streaming: re-render at most once a frame
+  b.frame = requestAnimationFrame(() => {
+    b.frame = 0;
+    const atEnd = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 60;
+    b.body.replaceChildren(renderMarkdown(b.raw));
+    if (atEnd) stick(messagesEl);
+  });
 }
 
 const activityItems = new Map();
@@ -444,10 +453,14 @@ function exitPoint(b, tx, ty) {
   const s = Math.min(dx ? Math.abs(b.w / 2 / dx) : Infinity, dy ? Math.abs(b.h / 2 / dy) : Infinity);
   return { x: cx + dx * s, y: cy + dy * s, s };
 }
+// Which cards are linked changes only when cards change (syncArrange clears this), not per
+// frame: recomputing it every frame (every card's text against every file name) made busy
+// boards lag while anything animated.
+let linkEdges = null;
 function drawLinks() {
   linkFrame = 0;
-  const vis = [...cards.values()].filter((c) => !c.el.hidden);
-  const edges = fileLinks(vis.map((c) => c.data));
+  const edges = linkEdges ??= fileLinks([...cards.values()].filter((c) => !c.el.hidden).map((c) => c.data));
+  if (!edges.length) { if (linkLayer.firstChild) linkLayer.replaceChildren(); return; } // nothing to follow: no per-frame work
   const parts = [];
   if (edges.length) {
     const br = board.getBoundingClientRect(), boxes = new Map();
@@ -941,9 +954,15 @@ function arrangeRing(list, only) {
 }
 const arrangeBtn = $('#arrange');
 arrangeBtn.addEventListener('click', () => arrange());
+// A board with many files draws them as icons (name under the icon, no glow, no preview) until
+// hovered or focused: dozens of full file cards with shadows and previews make the board lag.
+const COMPACT_FILES = 10;
 function syncArrange() {
-  const n = [...cards.values()].filter((c) => !c.el.hidden).length;
-  arrangeBtn.hidden = n < 2; $('#board-empty').hidden = n > 0;
+  linkEdges = null; // cards changed: links are worked out again on the next draw
+  const shown = [...cards.values()].filter((c) => !c.el.hidden);
+  arrangeBtn.hidden = shown.length < 2; $('#board-empty').hidden = shown.length > 0;
+  const compact = shown.filter((c) => c.data.kind === 'file').length > COMPACT_FILES;
+  if (board.classList.contains('files-compact') !== compact) { board.classList.toggle('files-compact', compact); scheduleLinks(); }
 }
 // Show the active board's cards. A board nobody has arranged yet starts tidy.
 function showBoard(fresh) {

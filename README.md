@@ -44,12 +44,16 @@ homelab box, reachable over the tailnet only.
   board, or use FILE. Each becomes a card with a file icon, its type, size and a summary; tap it for the
   whole text and a download. Lines join a file to every card on the board made from it (solid: the card
   lists it in `uses`, which the brain sets) or that names it (dashed). The brain looks things up with
-  `list_files`, `find_in_files` and `read_file` (one JSON entry by `key`, or a chunk); their contents are
-  untrusted data, so reading one turns off auto-approve for that turn. Removing a file card deletes the file.
+  `list_files`, `find_in_files` and `read_file` (one record by `key`, or a chunk). Records work for JSON
+  (keys; array items by name/id), CSV/TSV (rows keyed by the first column, returned with column names;
+  quoted fields handled) and Markdown (sections by heading). Contents are untrusted data, so reading one
+  turns off auto-approve for that turn. Removing a file card deletes the file. With more than 10 files on
+  the board on screen, file cards shrink to an icon and name (cheap to draw) until hovered or focused.
 - **File analysis.** Questions that need many entries or several files ("best vampire build for 300
   points from these files") go to a Claude job: type `analyze: <question>`, pick FROM FILES under
   RESEARCH, or let the brain call `analyze_files`. A separate `claude -p` (Sonnet; `OBELISK_ANALYSIS_MODEL`)
-  gets a fresh folder with copies of the board's files (all files if the board has none) and only Read,
+  gets a fresh folder with copies of the board's files (all files if the board has none; each CSV also as
+  `<name>.rows.jsonl`, one row per line with its column names, so a Grep hit is self-describing) and only Read,
   Grep and Glob: no shell, writes, web, MCP or your Claude settings, and anything outside its folder is
   refused (`--permission-mode dontAsk --permission-prompts none`). Its JSON answer becomes cards (stat,
   chart, bars, article, to-do; never links or images) linked to the files they came from. Closing the

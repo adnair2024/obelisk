@@ -106,7 +106,7 @@ export function createVoice({ mirror, canvas, micButtons, speakToggle, labelEl, 
     u.onend = done; u.onerror = done;
     synth.speak(u);
   }
-  const clean = (s) => s.replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim();
+  const clean = (s) => s.replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1').replace(/https?:\/\/\S+/g, 'link').replace(/[`*_#>|~]+/g, '').replace(/\s+/g, ' ').trim(); // Markdown and URLs are not read out
   function enqueue(text) { const c = clean(text); if (c) { queue.push(c); pump(); } }
   function stopSpeaking() { queue.length = 0; synth?.cancel(); speaking = false; setState(); }
   const shouldSpeak = () => !!synth && (speakAlways || expectSpeech);

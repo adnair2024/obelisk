@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseCsv } from './records.js';
 
 export const MAX_FILE = 1024 * 1024; // 1 MB
 const MAX_FILES = 200, PREVIEW = 700, NAME_LEN = 80;
@@ -55,9 +56,8 @@ export function describeText(text, ftype) {
     const h = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m.exec(text);
     if (h) summary = h[1];
   } else if (ftype === 'csv') {
-    const rows = text.split(/\r?\n/).filter((l) => l.trim());
-    const sep = text.includes('\t') && !text.includes(',') ? '\t' : ',';
-    if (rows.length) summary = `${Math.max(0, rows.length - 1)} row${rows.length === 2 ? '' : 's'} · ${rows[0].split(sep).length} columns: ${rows[0].split(sep).slice(0, 4).map((s) => s.trim()).join(', ')}`;
+    const { rows } = parseCsv(text); // quoted fields with commas or newlines count once
+    if (rows.length) summary = `${Math.max(0, rows.length - 1)} row${rows.length === 2 ? '' : 's'} · ${rows[0].length} columns: ${rows[0].slice(0, 4).map((s) => s.trim()).join(', ')}`;
   }
   return { lines, summary: summary.slice(0, 160), preview: preview.slice(0, PREVIEW) };
 }
