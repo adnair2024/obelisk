@@ -41,13 +41,32 @@ let ctl = null;
 function renderControl() {
   const pill = $('#mode-pill'); if (!ctl) return;
   document.documentElement.dataset.brain = ctl.active || '';
-  $('#orb-model').textContent = ctl.model ? `${ctl.active.toUpperCase()} \u00b7 ${ctl.model}` : '';
+  renderBrain();
   const left = ctl.auto_until - Date.now(), parts = [];
   if (ctl.hybrid) parts.push({ auto: 'LOCAL + CLAUDE', claude: 'CLAUDE ONLY', local: 'LOCAL ONLY' }[ctl.mode] || 'HYBRID');
   if (left > 0) parts.push(`AUTO-APPROVE ${Math.ceil(left / 60000)}M \u2715`);
   pill.hidden = !parts.length; pill.textContent = parts.join(' \u00b7 ');
   pill.classList.toggle('live', left > 0); pill.classList.toggle('tone-busy', left > 0); pill.classList.toggle('tone-idle', left <= 0);
   pill.title = left > 0 ? 'Auto-approve is on for coding runs. Tap to turn it off.' : '';
+}
+// ORB view: which model is answering (orb colour), the brain mode, and background Claude jobs.
+function renderBrain() {
+  const name = { local: 'LOCAL', claude: 'CLAUDE', mock: 'DEMO' }[ctl.active] || String(ctl.active || '').toUpperCase();
+  const m = $('#orb-model'); m.replaceChildren();
+  if (ctl.model) m.append(el('span', 'orb-dot'), el('span', 'orb-who', name), el('span', 'orb-which', ctl.model));
+  const claudeModel = ctl.models?.claude;
+  $('#orb-mode').textContent = !ctl.hybrid ? '' : {
+    auto: `LOCAL FIRST · CLAUDE (${claudeModel}) WHEN NEEDED`,
+    claude: 'CLAUDE ONLY',
+    local: 'LOCAL ONLY · CLAUDE OFF',
+  }[ctl.mode] || '';
+  const jobs = Array.isArray(ctl.jobs) ? ctl.jobs : [];
+  $('#orb-jobs').replaceChildren(...jobs.map((j) => {
+    const li = el('li', 'orb-job');
+    li.append(el('span', 'orb-job-kind', String(j.kind || 'job').toUpperCase()), el('span', 'orb-job-model', `CLAUDE · ${j.model || '?'}`), el('span', 'orb-job-label', String(j.label || '')));
+    li.title = `${j.kind}: ${j.label}`;
+    return li;
+  }));
 }
 $('#mode-pill').addEventListener('click', () => { if (ctl && ctl.auto_until > Date.now()) request('POST', '/api/control', { auto_minutes: 0 }).catch(() => {}); });
 setInterval(renderControl, 30000);
@@ -223,10 +242,20 @@ const rmenu = $('#research-menu');
 const rstate = { mode: 'web', depth: 'standard', target: 'current' };
 function syncResearchMenu() {
   for (const b of rmenu.querySelectorAll('.seg button')) b.classList.toggle('on', rstate[b.parentElement.dataset.key] === b.dataset.value);
+  const fromFiles = rstate.mode === 'files';
   $('#rm-depth').hidden = rstate.mode !== 'web';
-  $('#rm-topic').placeholder = rstate.mode === 'web' ? 'Topic, e.g. heat pumps in Europe' : 'Search YouTube for...';
-  $('#rm-go').textContent = rstate.mode === 'web' ? 'START RESEARCH' : 'FIND VIDEOS';
+  $('#rm-target').hidden = $('#rm-target-head').hidden = fromFiles; // an analysis answers on the board whose files it read
+  $('#rm-topic').placeholder = { web: 'Topic, e.g. heat pumps in Europe', videos: 'Search YouTube for...', files: 'Ask about the files, e.g. best vampire build for 300 points' }[rstate.mode];
+  $('#rm-go').textContent = { web: 'START RESEARCH', videos: 'FIND VIDEOS', files: 'ANALYSE FILES' }[rstate.mode];
   $('#rm-board').textContent = boardList.find((b) => b.id === activeBoard)?.name || 'this board';
+  if (fromFiles) {
+    const here = [...cards.values()].filter((c) => c.data.kind === 'file' && boardOf(c.data) === activeBoard).length;
+    const all = [...cards.values()].filter((c) => c.data.kind === 'file').length;
+    const model = ctl?.analysis_model || 'sonnet';
+    $('#rm-files-note').textContent = here ? `Claude (${model}) reads the ${here} file${here === 1 ? '' : 's'} on this board and puts the answer here, linked to the files it used.`
+      : all ? `No files on this board, so Claude (${model}) will read all ${all} uploaded files.` : 'No files uploaded yet: drop some on the board first.';
+  }
+  $('#rm-files-note').hidden = !fromFiles;
 }
 rmenu.addEventListener('click', (e) => {
   const b = e.target.closest('.seg button'); if (!b) return;
@@ -245,6 +274,7 @@ rmenu.addEventListener('submit', async (e) => {
   try {
     const board = rstate.target === 'new' ? 'new' : undefined;
     if (rstate.mode === 'web') await request('POST', '/api/research', { topic, depth: rstate.depth, board });
+    else if (rstate.mode === 'files') await request('POST', '/api/analysis', { question: topic });
     else await request('POST', '/api/videos', { query: topic, count: 4, board });
     $('#rm-topic').value = ''; closeResearch();
   } catch (err) { $('#rm-error').textContent = err.message; $('#rm-error').hidden = false; }

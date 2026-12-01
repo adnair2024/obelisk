@@ -424,3 +424,84 @@ test('files: text-only uploads, summaries, lookup, removal; brain tools and uses
   createFiles({ dataDir, state, emit, boards });
   assert.deepEqual(new Set(readdirSync(join(dataDir, 'files'))), new Set([...keep].filter((f) => f !== long.id)));
 });
+test('analysis: "analyze:" phrase, report -> URL-free cards linked to files, sandboxed job folder, tools', async () => {
+  const { parseCommand } = await import('../server/commands.js');
+  const { createAnalysis, analysisToCards } = await import('../server/analysis.js');
+  const { createFiles } = await import('../server/files.js');
+  const { createBoards } = await import('../server/boards.js');
+  const { existsSync, readdirSync, readFileSync: rf } = await import('node:fs');
+  // the phrase keeps the question's case; near misses fall through to the model
+  assert.deepEqual(parseCommand('Analyze: best Vampire build with 300 points'), { type: 'analyze', question: 'best Vampire build with 300 points' });
+  assert.deepEqual(parseCommand('analyse the files: which chest drops X?'), { type: 'analyze', question: 'which chest drops X?' });
+  assert.deepEqual(parseCommand('analysis - cheapest potion'), { type: 'analyze', question: 'cheapest potion' });
+  for (const t of ['analyze this for me', 'can you analyze: x y z', 'analyze:', 'analyze: hi']) assert.equal(parseCommand(t), null, t);
+
+  // report (untrusted) -> cards: only URL-free kinds, files -> uses, unknown names dropped
+  const ids = new Map([['equipment.json', 'file-aaaaaaaa'], ['moves.json', 'file-bbbbbbbb']]);
+  const cards = analysisToCards({
+    title: 'Vampire build', summary: 'Go INT.', files_used: ['files/equipment.json', 'MOVES.json', 'nope.json'],
+    cards: [
+      { kind: 'chart', title: 'Stats', chart: 'bar', points: [{ label: 'INT', value: 200 }, { label: 'AGI', value: 100 }], files: ['equipment.json'] },
+      { kind: 'article', title: 'Gear', body: 'Weapon: X\nHead: Y' },
+      { kind: 'todo', title: 'Steps', tasks: ['farm A', '', 'craft B'], files: ['moves.json'] },
+      { kind: 'media', title: 'pic', src: 'https://evil.example/?leak=1' },
+      { kind: 'link', title: 'l', href: 'https://evil.example' },
+      { kind: 'stat', title: 'Lifesteal', value: '10', unit: '%', source_url: 'https://evil.example/x' },
+    ],
+  }, { prefix: 'a1', question: 'q', ids });
+  assert.deepEqual(cards.map((c) => c.kind), ['article', 'chart', 'article', 'todo', 'stat']);
+  assert.deepEqual(cards[0].uses, ['file-aaaaaaaa', 'file-bbbbbbbb']);
+  assert.deepEqual(cards[1].uses, ['file-aaaaaaaa']);
+  assert.deepEqual(cards[2].uses, ['file-aaaaaaaa', 'file-bbbbbbbb'], 'no files named: the answer\'s files');
+  assert.equal(cards[3].items.length, 2);
+  assert.ok(!JSON.stringify(cards).includes('evil.example'), 'no URL from a report reaches a card');
+
+  // the job: copies the board's files under their names into its own folder, runs claude with only
+  // Read/Grep/Glob and no prompts, turns the report into linked cards, then deletes the folder
+  const dataDir = tmp(); const kv = new Map(); const store = { getKV: (k) => kv.get(k) ?? null, setKV: (k, v) => kv.set(k, v) };
+  const state = emptyState(); const events = []; let files = null;
+  const emit = (e) => { if (e.type === 'card.remove' && state.cards[e.id]?.kind === 'file') files.forget(e.id); applyEvent(state, e); events.push(e); };
+  const boards = createBoards({ state, emit, store });
+  files = createFiles({ dataDir, state, emit, boards });
+  const eq = files.upload({ name: 'equipment.json', bytes: Buffer.from('{"Wood Staff":{"classes":["Vampire"]}}') });
+  files.upload({ name: 'other.md', bytes: Buffer.from('# elsewhere'), board: 'Other' });
+  const fake = join(tmp(), 'fake-analyst.js'); const seen = join(tmp(), 'seen.json');
+  writeFileSync(fake, `const fs = require('fs');
+const report = { title: 'Build', summary: 'Use the staff.', files_used: ['equipment.json'], cards: [{ kind: 'stat', title: 'Weapon', value: 'Wood Staff', files: ['equipment.json'] }] };
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), files: fs.readdirSync('files'), copy: fs.readFileSync('files/equipment.json', 'utf8') }));
+process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done\\n\\x60\\x60\\x60json\\n' + JSON.stringify(report) + '\\n\\x60\\x60\\x60' })));`);
+  let jobsChanged = 0;
+  const an = createAnalysis({ emit, boards, state, files, dataDir, claudeBin: fake, model: 'haiku', onJobs: () => jobsChanged++ });
+  const j = an.start({ question: 'best vampire weapon?' });
+  assert.equal(j.files, 1, 'only the files on the board on screen');
+  assert.equal(an.list()[0].model, 'haiku');
+  assert.equal(state.cards[`analysis-${j.id.slice(0, 8)}`].kind, 'loading');
+  await (async () => { for (let i = 0; i < 200 && !events.some((e) => e.type === 'arrange'); i++) await new Promise((r) => setTimeout(r, 25)); })();
+  const s = JSON.parse(rf(seen, 'utf8'));
+  const flag = (f) => s.args[s.args.indexOf(f) + 1];
+  assert.equal(flag('--tools'), 'Read,Grep,Glob'); assert.equal(flag('--permission-mode'), 'dontAsk');
+  assert.equal(flag('--permission-prompts'), 'none'); assert.equal(flag('--setting-sources'), 'project');
+  assert.ok(s.args.includes('--strict-mcp-config') && s.args.includes('Bash') && !s.args.includes('--allowedTools'));
+  assert.deepEqual(s.files, ['equipment.json']); assert.equal(s.copy, '{"Wood Staff":{"classes":["Vampire"]}}');
+  const made = Object.values(state.cards).filter((c) => c.id.startsWith(`a${j.id.slice(0, 6)}`));
+  assert.deepEqual(made.map((c) => [c.kind, c.uses]), [['article', [eq.id]], ['stat', [eq.id]]]);
+  assert.ok(!state.cards[`analysis-${j.id.slice(0, 8)}`], 'progress card gone');
+  assert.deepEqual(readdirSync(join(dataDir, 'analysis')), [], 'job folder deleted');
+  assert.equal(an.list().length, 0); assert.ok(jobsChanged >= 2);
+  // a board with no files of its own: every file is used; no files at all: refused
+  boards.create({ name: 'Empty' });
+  assert.equal(createAnalysis({ emit, boards, state, files, dataDir, claudeBin: fake }).start({ question: 'x y z', mock: { summary: 's' } }).files, 2);
+  assert.throws(() => an.start({ question: '   ' }), /question required/);
+  const none = emptyState(); const b2 = createBoards({ state: none, emit: (e) => applyEvent(none, e), store: { getKV: () => null, setKV: () => {} } });
+  assert.throws(() => createAnalysis({ emit: () => {}, boards: b2, state: none, files: createFiles({ dataDir: tmp(), state: none, emit: () => {}, boards: b2 }), dataDir: tmp() }).start({ question: 'abc' }), /no uploaded files/);
+
+  // tools: find entries, read one by key, start an analysis
+  const tools = createTools({ memory: createMemory(join(tmp(), 'm')), runs: {}, store: {}, usage: { get: () => ({}) }, emit, live: {}, boards, research: {}, files, analysis: an, cards: () => state.cards });
+  const ctx = { requestApproval: async () => true };
+  assert.equal(await tools.call('find_in_files', { query: 'vampire' }, ctx), '1 match(es):\nequipment.json > Wood Staff');
+  assert.equal(await tools.call('find_in_files', { query: 'elsewhere' }, ctx), '1 match(es):\nother.md:1 # elsewhere');
+  assert.match(await tools.call('read_file', { file: 'equipment.json', key: 'wood staff' }, ctx), /> Wood Staff\n---\n\{\n "classes": \[\n {2}"Vampire"/);
+  await assert.rejects(tools.call('read_file', { file: 'equipment.json', key: 'Axe' }, ctx), /no key "Axe"/);
+  await assert.rejects(tools.call('read_file', { file: 'other.md', key: 'x' }, ctx), /not a JSON/);
+  assert.match(await tools.call('analyze_files', { question: 'what can a vampire wield?' }, ctx), /"started":true,"files":2,"board":"empty"/, 'the board on screen has no files of its own: all files');
+});

@@ -10,8 +10,15 @@ const ASK_CLAUDE = {
   description: 'Hand this request to Claude, a much stronger but metered model. Use ONLY when you cannot do it well yourself: careful multi-step reasoning, long or careful writing, code, runs/sessions beyond simply starting one, or after you have failed. Never for lookups, memory or cards.',
   inputSchema: { type: 'object', properties: { reason: { type: 'string', description: 'why you cannot do this yourself' } }, required: ['reason'], additionalProperties: false },
 };
-const LOCAL_NOTE = '\nYou are a small local model. Keep answers short. If a request needs careful reasoning, long writing or code, call ask_claude instead of guessing.';
+const LOCAL_NOTE = '\nYou are a small local model. Keep answers short. If a request needs careful reasoning, long writing or code, call ask_claude instead of guessing.' +
+  '\nUploaded files: you CAN use them. For any question answered from the files (builds, best items, comparisons, using many entries), call analyze_files with the full question. To look up one entry, use find_in_files then read_file with key. If a tool fails, say what the error said; never claim the files are restricted or blocked.';
 const MAX_ROUNDS = 6;        // model <-> tool round trips per user message
+// The one argument that says what a tool call is about, for the activity line.
+function argTarget(json) {
+  let a; try { a = JSON.parse(json || '{}'); } catch { return ''; }
+  const v = a?.file ?? a?.query ?? a?.question ?? a?.topic ?? a?.name ?? a?.id ?? a?.board;
+  return typeof v === 'string' ? v.replace(/\s+/g, ' ').slice(0, 60) : '';
+}
 const KEEP_MESSAGES = 24;    // rolling history sent each turn; small models get lost in long context
 
 // Qwen3, DeepSeek-R1 and friends can emit <think>...</think>. Not for the chat or the voice.
@@ -121,10 +128,12 @@ export function createLocalProvider({ tools, baseUrl = 'http://127.0.0.1:11434/v
           history.push({ role: 'assistant', content: reply || null, tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) });
           let escalate = null;
           for (const c of calls) {
-            emit({ type: 'activity', id: c.id, text: c.name, status: 'running' });
+            const label = `${c.name}${argTarget(c.args) ? `: ${argTarget(c.args)}` : ''}`; // e.g. "read_file: equipment.json"
+            emit({ type: 'activity', id: c.id, text: label, status: 'running' });
             const r = await runTool(c, { requestApproval, emit }, canEscalate);
             if (r.escalate) escalate = r.escalate;
-            emit({ type: 'activity', id: c.id, text: c.name, status: r.ok ? 'done' : 'error' });
+            // a failure shows why, so a wrong file name is visible instead of a bare "error"
+            emit({ type: 'activity', id: c.id, text: r.ok ? label : `${label} — ${String(r.text).replace(/^Error:\s*/, '').slice(0, 160)}`, status: r.ok ? 'done' : 'error' });
             history.push({ role: 'tool', tool_call_id: c.id, content: r.text });
           }
           if (escalate) { history.length = mark; return { escalate }; } // Claude answers this one; keep our history clean

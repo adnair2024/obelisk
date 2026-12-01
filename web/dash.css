@@ -66,7 +66,21 @@ input:focus, select:focus, textarea:focus { border-color: var(--tone); }
 #orb-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 #orb-hud { position: absolute; left: 0; right: 0; bottom: 0; padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 12px; pointer-events: none; text-align: center; }
 #orb-hud > * { pointer-events: auto; }
-#orb-model { font-size: var(--fs-label); letter-spacing: var(--tracking); color: var(--orb); min-height: 1.2em; }
+/* which model is answering (colour = the orb's), the brain mode, and background Claude jobs */
+#orb-brain { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(520px, 100%); }
+#orb-model { display: flex; align-items: center; gap: 10px; min-height: 1.4em; color: var(--orb); letter-spacing: var(--tracking); }
+.orb-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orb); box-shadow: 0 0 10px var(--orb); }
+.orb-who { font-size: 14px; font-weight: 700; }
+.orb-which { font-size: 12px; color: color-mix(in srgb, var(--orb) 70%, var(--ink)); }
+#orb-mode { font-size: var(--fs-label); letter-spacing: var(--tracking); color: var(--ink-dim); min-height: 1.2em; }
+#orb-jobs { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.orb-job { display: flex; gap: 8px; align-items: baseline; justify-content: center; font-size: var(--fs-label); letter-spacing: var(--tracking); color: var(--ink-dim); min-width: 0; }
+.orb-job::before { content: ""; width: 6px; height: 6px; flex: none; align-self: center; border-radius: 50%; background: var(--orb-claude); box-shadow: 0 0 8px var(--orb-claude); animation: orbjob 1.2s ease-in-out infinite alternate; }
+.orb-job-kind { color: var(--ink); }
+.orb-job-model { color: var(--orb-claude); white-space: nowrap; }
+.orb-job-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; letter-spacing: 0.04em; }
+@keyframes orbjob { from { opacity: 0.35; } to { opacity: 1; } }
+.rm-note { margin: 0; color: var(--ink-dim); font-size: 11px; line-height: 1.4; }
 #orb-state { letter-spacing: .4em; color: var(--tone); font-size: 12px; }
 #orb-transcript { min-height: 1.6em; max-width: 640px; color: var(--ink); overflow-wrap: anywhere; }
 .orb-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }

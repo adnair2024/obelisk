@@ -63,7 +63,9 @@ export function createClaudeProvider({ internalUrl, internalToken, dataDir, usag
       }
     } else if (ev.type === 'user') {
       for (const b of ev.message?.content || []) {
-        if (b?.type === 'tool_result' && turn.tools.has(b.tool_use_id)) emit({ type: 'activity', id: b.tool_use_id, text: turn.tools.get(b.tool_use_id), status: b.is_error ? 'error' : 'done' });
+        if (b?.type !== 'tool_result' || !turn.tools.has(b.tool_use_id)) continue;
+        const why = b.is_error ? (typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x?.text || '').join(' ') : '').replace(/<\/?tool_use_error>/g, '').replace(/^Error:\s*/, '').trim().slice(0, 160) : '';
+        emit({ type: 'activity', id: b.tool_use_id, text: why ? `${turn.tools.get(b.tool_use_id)} — ${why}` : turn.tools.get(b.tool_use_id), status: b.is_error ? 'error' : 'done' });
       }
     } else if (ev.type === 'result') {
       const m = resultMetrics(ev);

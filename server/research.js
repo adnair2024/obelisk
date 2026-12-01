@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { childEnv } from './env.js';
+import { childEnv, binCommand } from './env.js';
 import { parseLine, resultMetrics } from './stream.js';
 import { sanitizeCard } from './events.js';
 import { searchYouTube, videoCard } from './youtube.js';
@@ -78,7 +78,7 @@ export function reportToCards(report, { prefix, topic, placeholder = false, extr
   return out;
 }
 
-export function createResearch({ emit, boards, state, usage, dataDir, claudeBin = 'claude', model = 'sonnet', timeoutMs = 15 * 60_000, maxConcurrent = 2, searchYT = searchYouTube }) {
+export function createResearch({ emit, boards, state, usage, dataDir, claudeBin = 'claude', model = 'sonnet', timeoutMs = 15 * 60_000, maxConcurrent = 2, searchYT = searchYouTube, onJobs = () => {} }) {
   const cwd = join(dataDir, 'research'); // empty folder: no project files or CLAUDE.md in the agent's context
   mkdirSync(cwd, { recursive: true });
   const jobs = new Map(); // id -> { topic, board, cardId, child, cancelled }
@@ -139,7 +139,7 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
     if ([...jobs.values()].filter((j) => !j.done).length >= maxConcurrent) throw bad(`${maxConcurrent} research jobs are already running; wait for one to finish`, 429);
     const id = randomUUID(), board = target(topic, where), cardId = `research-${id.slice(0, 8)}`;
     const job = { id, topic, board, cardId, steps: [], done: false, cancelled: false };
-    jobs.set(id, job);
+    jobs.set(id, job); onJobs();
     const progress = (line) => {
       if (line) job.steps = [...job.steps, line].slice(-6);
       if (!job.done) emit({ type: 'card', card: { id: cardId, kind: 'loading', title: `Researching: ${topic}`.slice(0, 80), body: job.steps.join('\n') || `Starting (${depth})...`, board } });
@@ -147,7 +147,7 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
     progress();
     emit({ type: 'activity', id: `act-${cardId}`, text: `RESEARCH: ${topic} (${depth})`, status: 'running' });
     const fail = (err) => {
-      if (job.done) return; job.done = true;
+      if (job.done) return; job.done = true; onJobs();
       emit({ type: 'card.remove', id: cardId });
       if (job.cancelled) return emit({ type: 'activity', id: `act-${cardId}`, text: `RESEARCH CANCELLED: ${topic}`, status: 'error' });
       emit({ type: 'activity', id: `act-${cardId}`, text: `RESEARCH FAILED: ${topic}: ${err.message}`.slice(0, 300), status: 'error' });
@@ -159,7 +159,7 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
       let extraVideos = [];
       if (!mock) { progress('Finding videos on YouTube'); extraVideos = await findVideos(report, topic, want); }
       if (job.cancelled) return fail(new Error('cancelled'));
-      job.done = true;
+      job.done = true; onJobs();
       emit({ type: 'card.remove', id: cardId });
       emit({ type: 'activity', id: `act-${cardId}`, text: `RESEARCH: ${topic} (${depth})`, status: 'done' });
       publish({ id, topic, board, report, placeholder: !!mock, extraVideos, maxVideos: want });
@@ -169,7 +169,7 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', model,
       '--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch', 'WebFetch',
       '--strict-mcp-config', '--no-session-persistence', '--append-system-prompt', RESEARCH_SYSTEM];
-    const child = spawn(claudeBin, args, { cwd, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(...binCommand(claudeBin, args), { cwd, env: childEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
     job.child = child;
     let stderr = '', final = null, last = 0;
     child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d; });
@@ -219,7 +219,8 @@ export function createResearch({ emit, boards, state, usage, dataDir, claudeBin 
 
   return {
     start, publish, videos,
-    list: () => [...jobs.values()].map(({ id, topic, board, done }) => ({ id, topic, board, done })),
+    // Running jobs, for the ORB view: what is using Claude in the background, and which model.
+    list: () => [...jobs.values()].filter((j) => !j.done).map(({ id, topic, board }) => ({ id, kind: 'research', label: topic, board, model })),
     // Closing a job's progress card cancels the job.
     cancelCard(cardId) { for (const j of jobs.values()) if (j.cardId === cardId && !j.done) { j.cancelled = true; j.child?.kill('SIGTERM'); return true; } return false; },
     shutdown() { for (const j of jobs.values()) if (!j.done) { j.cancelled = true; j.child?.kill('SIGTERM'); } },

@@ -19,7 +19,7 @@ export async function readJson(req) {
   try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files }) {
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis }) {
   // [method, regex, handler(ctx) -> { code?, body }, { raw }]  raw: the body is the bytes, not JSON
   const routes = [
     // Upload: the body is the file itself; name and board in the query (?name=notes.md&board=main).
@@ -56,7 +56,8 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
     ['PUT', /^\/api\/memory\/([^/]+)$/, async ({ m, body }) => { memory.write(decodeURIComponent(m[1]), body.content ?? ''); return { body: { ok: true } }; }],
     ['DELETE', /^\/api\/memory\/([^/]+)$/, async ({ m }) => { memory.remove(decodeURIComponent(m[1])); return { body: { ok: true } }; }],
 
-    ['DELETE', /^\/api\/cards\/([\w.-]{1,64})$/, async ({ m }) => { research?.cancelCard(m[1]); emit({ type: 'card.remove', id: m[1] }); return { body: { ok: true } }; }],
+    ['DELETE', /^\/api\/cards\/([\w.-]{1,64})$/, async ({ m }) => { research?.cancelCard(m[1]); analysis?.cancelCard(m[1]); emit({ type: 'card.remove', id: m[1] }); return { body: { ok: true } }; }],
+    ['POST', /^\/api\/analysis$/, async ({ body }) => ({ code: 202, body: analysis.start({ question: body.question, board: body.board }) })],
     ['POST', /^\/api\/research$/, async ({ body }) => ({ code: 202, body: research.start({ topic: body.topic, depth: body.depth || 'standard', board: body.board }) })],
     ['POST', /^\/api\/videos$/, async ({ body }) => ({ body: await research.videos({ query: body.query, count: body.count, board: body.board }) })],
     // Buttons and edits on live cards (pause, +1m, lap, check an item, +1...). The brain does the same through card_control.

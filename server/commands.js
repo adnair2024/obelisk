@@ -2,6 +2,7 @@
 // deliberate: turning on auto-approve or switching brains must come from the user's own
 // message (typed or spoken), never from a tool a model can call, so injected text can't flip it.
 // Whole-message match only, so a long message that merely contains the words does nothing.
+// (Also: "analyze: ..." starts a file analysis; that one just saves a small model a decision.)
 const UNITS = { m: 60_000, min: 60_000, mins: 60_000, minute: 60_000, minutes: 60_000, h: 3_600_000, hr: 3_600_000, hrs: 3_600_000, hour: 3_600_000, hours: 3_600_000 };
 export const MAX_AUTO_MS = 8 * 3_600_000, DEFAULT_AUTO_MS = 3_600_000;
 
@@ -9,8 +10,12 @@ const clean = (t) => t.toLowerCase().replace(/[.!?,]+$/g, '').replace(/^(?:hey |
 const NUM = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 };
 
 export function parseCommand(text) {
+  // "analyze: <question>" / "analyse the files: <question>": straight to a file analysis job (Claude
+  // reading this board's files), so a small local model never has to decide. Keeps the question's case.
+  let m = /^(?:analy[sz]e|analy[sz]is)(?:\s+(?:the\s+|my\s+|these\s+|all\s+(?:the\s+)?)?(?:board\s+)?files?)?\s*[:—-]\s*(\S[\s\S]{2,})$/i.exec(String(text).trim());
+  if (m) return { type: 'analyze', question: m[1].trim() };
   const t = clean(String(text));
-  let m = /^(?:turn on|enable|switch on|start|activate) auto[- ]?approv(?:e|al)(?: mode)?(?: for (\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight) ?(minutes?|mins?|hours?|hrs?|h|m))?$/.exec(t);
+  m =/^(?:turn on|enable|switch on|start|activate) auto[- ]?approv(?:e|al)(?: mode)?(?: for (\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight) ?(minutes?|mins?|hours?|hrs?|h|m))?$/.exec(t);
   if (m) {
     const n = m[1] == null ? null : (NUM[m[1]] ?? Number(m[1]));
     const ms = n == null ? DEFAULT_AUTO_MS : n * UNITS[m[2]];

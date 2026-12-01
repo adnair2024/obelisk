@@ -57,12 +57,13 @@
         </div>
         <form id="research-menu" class="board-menu research-menu" hidden autocomplete="off">
           <div class="bm-head">RESEARCH</div>
-          <div class="seg" data-key="mode"><button type="button" data-value="web">WEB RESEARCH</button><button type="button" data-value="videos">VIDEOS ONLY</button></div>
-          <input id="rm-topic" maxlength="200" aria-label="Topic" enterkeyhint="go">
+          <div class="seg" data-key="mode"><button type="button" data-value="web">WEB RESEARCH</button><button type="button" data-value="videos">VIDEOS ONLY</button><button type="button" data-value="files">FROM FILES</button></div>
+          <input id="rm-topic" maxlength="600" aria-label="Topic" enterkeyhint="go">
           <div id="rm-depth"><div class="bm-head">DEPTH</div>
             <div class="seg" data-key="depth"><button type="button" data-value="quick">QUICK</button><button type="button" data-value="standard">STANDARD</button><button type="button" data-value="deep">DEEP</button></div></div>
-          <div class="bm-head">PUT RESULTS ON</div>
-          <div class="seg" data-key="target"><button type="button" data-value="current" id="rm-board">THIS BOARD</button><button type="button" data-value="new">A NEW BOARD</button></div>
+          <p id="rm-files-note" class="rm-note" hidden></p>
+          <div class="bm-head" id="rm-target-head">PUT RESULTS ON</div>
+          <div class="seg" data-key="target" id="rm-target"><button type="button" data-value="current" id="rm-board">THIS BOARD</button><button type="button" data-value="new">A NEW BOARD</button></div>
           <p id="rm-error" class="empty err" hidden></p>
           <div class="bm-actions"><button type="button" id="rm-cancel" class="btn small">CANCEL</button><button type="submit" id="rm-go" class="btn small">START RESEARCH</button></div>
         </form>
@@ -134,7 +135,11 @@
         <canvas id="orb-canvas"></canvas>
         <div id="orb-hud">
           <div id="orb-state">IDLE</div>
-          <div id="orb-model"></div>
+          <div id="orb-brain" aria-live="polite">
+            <div id="orb-model"></div>
+            <div id="orb-mode"></div>
+            <ul id="orb-jobs"></ul>
+          </div>
           <div id="orb-transcript"></div>
           <p id="orb-hint" class="empty" hidden></p>
           <div class="orb-actions">

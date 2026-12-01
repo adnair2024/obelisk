@@ -22,6 +22,7 @@ import { createLive } from './live.js';
 import { createBoards } from './boards.js';
 import { createResearch } from './research.js';
 import { createFiles } from './files.js';
+import { createAnalysis } from './analysis.js';
 import { createApi, readJson } from './api.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -76,8 +77,10 @@ const AUTO_CAP = 5;      // auto-approvals per enabling
 const AUTO_ACTIONS = new Set(['run.start']); // never steer_session or anything that sends/pushes/deletes
 let autoUntil = 0, autoUsed = 0, brainMode = store.getKV('brainMode') || 'auto';
 let activeBrain = providerName === 'hybrid' ? (brainMode === 'claude' ? 'claude' : 'local') : providerName; // who is answering: drives the orb colour
-const modelOf = { claude: process.env.OBELISK_CLAUDE_MODEL || 'haiku', local: process.env.OBELISK_LOCAL_MODEL || 'qwen3:8b', mock: 'demo' };
-const control = () => ({ hybrid: providerName === 'hybrid', mode: brainMode, auto_until: autoUntil > Date.now() ? autoUntil : 0, active: activeBrain, model: modelOf[activeBrain] || '' });
+const modelOf = { claude: process.env.OBELISK_CLAUDE_MODEL || 'haiku', local: process.env.OBELISK_LOCAL_MODEL || 'qwen3:8b', mock: 'demo', analysis: process.env.OBELISK_ANALYSIS_MODEL || 'sonnet' };
+// jobs: background Claude work (research, file analysis) and the model each uses, for the ORB view.
+const backgroundJobs = () => [...research.list(), ...analysis.list()];
+const control = () => ({ hybrid: providerName === 'hybrid', mode: brainMode, auto_until: autoUntil > Date.now() ? autoUntil : 0, active: activeBrain, model: modelOf[activeBrain] || '', models: providerName === 'hybrid' ? { local: modelOf.local, claude: modelOf.claude } : { [providerName]: modelOf[providerName] || '' }, analysis_model: modelOf.analysis, jobs: backgroundJobs() });
 function setActive(b) { if (b !== activeBrain) { activeBrain = b; pushControl(); } }
 function pushControl() { emit({ type: 'control', control: control() }); }
 function setAuto(ms) {
@@ -112,14 +115,15 @@ const runs = createRunExecutor({
 const live = createLive({ state, emit });
 live.start(); // marks anything that ended while the core was off, then watches deadlines
 const boards = createBoards({ state, emit, store });
-const research = createResearch({ emit, boards, state, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_RESEARCH_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_RESEARCH_TIMEOUT_MIN || 15) * 60_000 });
+const research = createResearch({ emit, boards, state, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_RESEARCH_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_RESEARCH_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
 files = createFiles({ dataDir, state, emit, boards });
-const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, cards: () => state.cards });
+const analysis = createAnalysis({ emit, boards, state, files, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_ANALYSIS_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_ANALYSIS_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
+const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, analysis, cards: () => state.cards });
 
 // --- taint: has this turn read anything an outsider could have written? ------------------
 // Auto-approve is refused for the rest of a turn once it has. Only tools that return nothing
 // external (or only our own data) leave a turn clean.
-const CLEAN_TOOLS = new Set(['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'usage', 'list_projects', 'memory_remember', 'ask_claude']);
+const CLEAN_TOOLS = new Set(['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'analyze_files', 'usage', 'list_projects', 'memory_remember', 'ask_claude']);
 let turnTaint = { tainted: false };
 const tools = {
   definitions: () => rawTools.definitions(),
@@ -134,7 +138,7 @@ const providers = {
   hybrid: () => createHybridProvider({ local: makeLocal(HYBRID_TOOLS), claude: providers.claude(), getMode: () => brainMode, onBrain: setActive }),
 };
 // A small model does better with fewer tools; the rest is reached by escalating to Claude.
-const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'list_files', 'read_file', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
+const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'analyze_files', 'list_files', 'find_in_files', 'read_file', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
 function makeLocal(defaultAllow) {
   const env = process.env.OBELISK_LOCAL_TOOLS;
   return createLocalProvider({
@@ -161,6 +165,10 @@ function runTurn(text, { voice = false } = {}) {
     if (cmd) { // handled by the core itself; no model sees it
       const say = (t) => { const mid = randomUUID(); emit({ type: 'message.start', id: mid, role: 'assistant' }); emit({ type: 'message.delta', id: mid, text: t }); emit({ type: 'message.end', id: mid }); };
       if (cmd.type === 'board') { const b = cmd.step ? boards.step(cmd.step) : boards.switchTo(cmd.name); say(`${b.name} board.`); }
+      else if (cmd.type === 'analyze') {
+        try { const j = analysis.start({ question: cmd.question }); say(`Analysing ${j.files} file${j.files === 1 ? '' : 's'} with Claude (${modelOf.analysis}). The answer will appear on the board in a minute or two.`); }
+        catch (err) { say(`Could not start the analysis: ${err.message}`); }
+      }
       else if (cmd.type === 'auto') { setAuto(cmd.ms); say(cmd.ms ? `Auto-approve is on for ${Math.round(cmd.ms / 60_000)} minutes: only coding runs, only when this conversation has read nothing external, at most ${AUTO_CAP}. Say "turn off auto approve" to stop.` : 'Auto-approve is off.'); }
       else if (provider.name !== 'hybrid') say('That needs the hybrid brain (npm run start:hybrid).');
       else { setBrain(cmd.mode); say({ auto: 'Local first, Claude when needed.', claude: 'Everything goes to Claude now.', local: 'Local only: I will not use Claude.' }[cmd.mode]); }
@@ -172,7 +180,7 @@ function runTurn(text, { voice = false } = {}) {
   });
 }
 
-const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files });
+const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis });
 
 // --- http ------------------------------------------------------------------
 function json(res, code, body) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); }
@@ -249,7 +257,7 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
-  runs.shutdown(); research.shutdown(); provider.close?.();
+  runs.shutdown(); research.shutdown(); analysis.shutdown(); provider.close?.();
   server.close(); store.close(); process.exit(0);
 }
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
