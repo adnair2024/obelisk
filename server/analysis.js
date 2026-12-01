@@ -132,7 +132,8 @@ export function createAnalysis({ emit, boards, state, files, usage, dataDir, cla
     child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d; });
     child.stdin.on('error', () => {});
     child.stdin.end(`Question: ${question}\nFiles: ${[...ids.keys()].length} in ./files`); // on stdin: never parsed as a flag
-    const short = (p) => String(p ?? '').split(/[\\/]/).pop().slice(0, 60);
+    // Big search results are saved by claude itself as toolu_*.txt and read back: not one of the user's files.
+    const short = (p) => { const n = String(p ?? '').split(/[\\/]/).pop(); return /^toolu_\w+\.txt$/.test(n) ? 'earlier search results' : n.slice(0, 60); };
     createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (l) => {
       const ev = parseLine(l); if (!ev) return;
       usage?.observe(ev);
@@ -140,7 +141,7 @@ export function createAnalysis({ emit, boards, state, files, usage, dataDir, cla
         for (const b of ev.message?.content || []) {
           if (b?.type !== 'tool_use') continue;
           const i = b.input || {};
-          const line = b.name === 'Read' ? `Reading ${short(i.file_path)}` : b.name === 'Grep' ? `Searching "${String(i.pattern ?? '').slice(0, 40)}"${i.path ? ` in ${short(i.path)}` : ''}` : b.name === 'Glob' ? 'Listing files' : '';
+          const line = b.name === 'Read' ? `Reading ${short(i.file_path)}` : b.name === 'Grep' ? `Searching ${String(i.pattern ?? '').replace(/\s+/g, ' ').slice(0, 40)}${i.path ? ` in ${short(i.path)}` : ''}` : b.name === 'Glob' ? 'Listing files' : '';
           if (line && Date.now() - last > 400) { last = Date.now(); progress(line); } else if (line) job.steps = [...job.steps, line].slice(-6);
         }
       }
