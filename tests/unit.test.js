@@ -686,3 +686,37 @@ process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify
   const answer = Object.values(state.cards).find((c) => c.id.startsWith(`a${j.id.slice(0, 6)}`));
   assert.deepEqual(answer.uses, [f.id], 'citing the twin links the original file');
 });
+
+test('sysmon: CPU from os.cpus deltas, nvidia-smi parsing, samples only while a status card is watched', async () => {
+  const { cpuPercent, parseNvidia, createSysmon, METRICS } = await import('../server/sysmon.js');
+  const t = (user, idle) => ({ times: { user, nice: 0, sys: 0, irq: 0, idle } });
+  assert.equal(cpuPercent([t(100, 900), t(0, 1000)], [t(200, 1000), t(50, 1150)]), 37.5, '150 busy of 400 ticks');
+  assert.equal(cpuPercent([], [t(1, 1)]), 0);
+  assert.deepEqual(parseNvidia('NVIDIA GeForce GTX 1650 SUPER, 26, 1330, 4096, 45, 19.83, 100.00, [N/A]\r\n'),
+    { name: 'NVIDIA GeForce GTX 1650 SUPER', pct: 26, used: 1330, total: 4096, temp: 45, power: 19.83, powerLimit: 100, fan: null });
+  assert.equal(parseNvidia(''), null);
+  assert.deepEqual(sanitizeCard({ id: 's', kind: 'sysmon', metric: 'vram', title: '' }), { id: 's', kind: 'sysmon', title: 'VRAM', metric: 'vram' });
+  assert.throws(() => sanitizeCard({ id: 's', kind: 'sysmon', metric: 'temps', title: 'x' }), /metric/);
+
+  const state = emptyState(); const events = []; let watching = true;
+  const emit = (e) => { applyEvent(state, e); events.push(e); };
+  const mon = createSysmon({ state, emit, watching: () => watching, nvidiaBin: join(tmp(), 'no-such-nvidia-smi.exe') });
+  await mon.tick(); assert.equal(events.length, 0, 'no status card: no sampling');
+  emit({ type: 'card', card: { id: 'sys-cpu', kind: 'sysmon', metric: 'cpu', title: 'CPU' } });
+  watching = false; await mon.tick(); assert.equal(events.length, 1, 'no screen open: no sampling');
+  watching = true; await mon.tick(); await mon.tick();
+  const samples = events.filter((e) => e.type === 'sys').map((e) => e.sample);
+  assert.equal(samples.length, 2);
+  const s = samples[1];
+  assert.ok(s.cpu.pct >= 0 && s.cpu.pct <= 100 && s.cpu.cores > 0);
+  assert.ok(s.ram.total > 0 && s.ram.used > 0 && s.ram.pct > 0);
+  assert.ok(s.disk.total > 0 || s.disk.error);
+  assert.match(s.gpu.error, /nvidia-smi/, 'no NVIDIA tool: the GPU and VRAM cards say so'); assert.equal(s.vram.error, s.gpu.error);
+  assert.equal(state.sys.history.length, 2, 'kept in memory for snapshots');
+  for (let i = 0; i < 70; i++) applyEvent(state, { type: 'sys', sample: { at: i } });
+  assert.equal(state.sys.history.length, 60, 'two minutes of history at most');
+  assert.deepEqual(METRICS, ['cpu', 'ram', 'gpu', 'vram', 'disk']);
+  const { parseCommand } = await import('../server/commands.js');
+  for (const p of ['system status', 'systemstatus', 'show me the system status', "what's my pc usage", 'pc stats']) assert.deepEqual(parseCommand(p), { type: 'sysstatus' }, p);
+  for (const p of ['system', 'status', 'what is the status of my run']) assert.equal(parseCommand(p), null, p);
+});

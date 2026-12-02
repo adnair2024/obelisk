@@ -31,6 +31,7 @@
 //   video   { href, channel?, caption? }               YouTube links get yt (the video id): thumbnail + inline player
 //   sources { links: [{ title, href }] }
 //   chart   { chart: bar|line, points: [{ label, value }], unit?, caption?, source_url? }
+//   sysmon  { metric: cpu|ram|gpu|vram|disk }       live usage of the host PC; numbers come from sys events (sysmon.js)
 //   thread  { href, sub, summary?, top?: [comment text], comments? }   a Reddit thread (reddit.js); href is rebuilt from sub + id
 //   stat, article also take source_url
 //   live kinds (timer, stopwatch, countdown, clock): see live.js
@@ -38,8 +39,9 @@
 //   any kind may carry uses: [file card ids] - the files it was built from; the HUD draws a line to each
 
 import { LIVE_KINDS, sanitizeLive } from './live.js';
+import { METRICS, METRIC_NAMES, HISTORY } from './sysmon.js';
 
-export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading', 'quote', 'video', 'sources', 'chart', 'thread', ...LIVE_KINDS];
+export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading', 'quote', 'video', 'sources', 'chart', 'thread', 'sysmon', ...LIVE_KINDS];
 
 // A Reddit thread from any common link form: { sub, id } or null. Only real thread paths count.
 export function redditThread(href) {
@@ -110,6 +112,11 @@ export function applyEvent(state, ev) {
     case 'usage':
       state.usage = ev.usage;
       break;
+    case 'sys': { // host status sample: the last few minutes, in memory only
+      const h = state.sys?.history || [];
+      state.sys = { history: [...h, ev.sample].slice(-HISTORY) };
+      break;
+    }
     case 'control':
       state.control = ev.control;
       break;
@@ -169,6 +176,9 @@ export function sanitizeCard(c, now = Date.now()) {
       const top = (Array.isArray(c.top) ? c.top : []).map((x) => str(x, 240).trim()).filter(Boolean).slice(0, 4);
       Object.assign(out, { href: `https://www.reddit.com/r/${t.sub}/comments/${t.id}/`, sub: t.sub, summary: str(c.summary, 600), top, comments: str(c.comments, 40) }); break;
     }
+    case 'sysmon':
+      if (!METRICS.includes(c.metric)) throw new Error(`sysmon needs metric: one of ${METRICS.join(', ')}`);
+      out.metric = c.metric; if (!out.title.trim()) out.title = METRIC_NAMES[c.metric]; break;
     case 'loading': out.body = str(c.body, 600); break;
     default: sanitizeLive(c, out, now);
   }

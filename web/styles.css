@@ -96,6 +96,22 @@ main { transition: grid-template-columns var(--t-med) var(--ease); }
 .cm-input[type="datetime-local"] { color-scheme: dark; }
 .cm-check { display: flex; align-items: center; gap: 8px; color: var(--ink-dim); font-size: var(--fs-label); letter-spacing: var(--tracking); text-transform: uppercase; cursor: pointer; }
 .cm-check input { accent-color: var(--tone); width: 16px; height: 16px; }
+/* Host status cards (sysmon) */
+.sys-val { line-height: 1; }
+.sys-val.warm { color: var(--busy, #d8b25a); }
+.sys-val.hot { color: var(--error); }
+.sys-bar { margin-top: 10px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--tone) 12%, transparent); overflow: hidden; }
+.sys-fill { height: 100%; background: var(--tone); transition: width .6s var(--ease); }
+.sys-bar.warm .sys-fill { background: var(--busy, #d8b25a); }
+.sys-bar.hot .sys-fill { background: var(--error); }
+.sys-spark { display: block; width: 100%; height: 30px; margin-top: 8px; }
+.sys-line { fill: none; stroke: var(--tone); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.sys-area { fill: color-mix(in srgb, var(--tone) 12%, transparent); stroke: none; }
+.sys-detail { font-size: 11px; color: var(--ink-faint); min-height: 2.6em; } /* two lines kept free: the card height never jumps */
+.sys-val.idle { color: var(--ink-faint); }
+.sys-base { stroke: color-mix(in srgb, var(--tone) 18%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.sys-na { color: var(--ink-dim); font-size: 12px; }
+select.cm-input { appearance: none; cursor: pointer; }
 /* Reddit thread cards (from research) */
 .thread-meta { display: flex; gap: 10px; align-items: baseline; }
 .thread-sub { color: #ff6a33; font-size: var(--fs-label); letter-spacing: var(--tracking); text-transform: uppercase; }

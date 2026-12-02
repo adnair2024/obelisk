@@ -14,8 +14,15 @@ homelab box, reachable over the tailnet only.
   "Find videos about ..." searches YouTube directly. Turn on REDDIT to add Reddit threads with their top
   comments, or search Reddit alone (needs a free Reddit API app; see "Reddit"). Or tap RESEARCH above
   the board. See "Research".
-- **Cards by hand.** + CARD above the board adds a note, list, stat, link, timer, countdown or counter
-  to the board on screen, with no model involved.
+- **Cards by hand.** + CARD above the board adds a note, list, stat, link, timer, countdown, counter or
+  system card to the board on screen, with no model involved.
+- **System status.** Say or type "system status" (also "pc stats", "what's my PC usage") and the core
+  puts live cards for this PC's CPU, RAM, GPU, VRAM and disk on the board on screen: percentage, a bar,
+  the last two minutes as a line, and details (threads and model, GB used of total, GPU name, temperature,
+  power and fan). Or add any one with + CARD > SYSTEM, or ask the brain (`show_card` kind `sysmon`).
+  Readings are taken every 2 s, only while a system card exists and a screen is open, and are never
+  written to disk. GPU and VRAM need an NVIDIA card (`nvidia-smi`; `OBELISK_NVIDIA_SMI` for another path);
+  without one those cards say so.
 - **Editable cards.** To-do and shopping lists, notes and counters (optionally daily, with a 7-day
   history) that you and Obelisk both edit, at the same time, without losing either change.
 - **Several boards**, each with its own accent colour; one is on screen on every display. Switch by

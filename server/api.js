@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { sanitizeCard } from './events.js';
 
 // Kinds a person can add by hand from the HUD (+ CARD). Validated like any model card.
-export const MANUAL_KINDS = ['note', 'todo', 'stat', 'link', 'article', 'quote', 'media', 'timer', 'stopwatch', 'countdown', 'counter', 'clock'];
+export const MANUAL_KINDS = ['note', 'todo', 'stat', 'link', 'article', 'quote', 'media', 'timer', 'stopwatch', 'countdown', 'counter', 'clock', 'sysmon'];
 
 const MAX_BODY = 256 * 1024;
 

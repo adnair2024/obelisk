@@ -311,6 +311,7 @@ const CARD_FORMS = {
   link: { fields: [['href', 'url', 'https://...'], ['summary', 'text', 'What it is (optional)']], title: (v) => hostOf(/^https?:\/\//i.test(v.href) ? v.href : `https://${v.href}`), body: (v) => ({ href: /^https?:\/\//i.test(v.href) ? v.href : `https://${v.href}`, summary: v.summary }) },
   timer: { fields: [['minutes', 'number', 'Minutes, e.g. 25']], title: (v) => `${v.minutes} min timer`, body: (v) => ({ seconds: Math.round(Number(v.minutes) * 60) }) },
   countdown: { fields: [['at', 'datetime-local', ''], ['caption', 'text', 'Caption (optional)']], body: (v) => ({ at: v.at, caption: v.caption }) },
+  sysmon: { fields: [['metric', 'select', [['all', 'All five: CPU, RAM, GPU, VRAM, disk'], ['cpu', 'CPU'], ['ram', 'RAM'], ['gpu', 'GPU'], ['vram', 'VRAM'], ['disk', 'Disk']]]], title: (v) => (v.metric === 'all' ? 'all' : SYS_LABEL[v.metric]), body: (v) => ({ metric: v.metric }) },
   counter: { fields: [['goal', 'number', 'Goal (optional)'], ['unit', 'text', 'Unit, e.g. glasses (optional)'], ['daily', 'checkbox', 'Reset every day']], title: 'Counter', body: (v) => ({ goal: v.goal, unit: v.unit, daily: v.daily }) },
 };
 function syncCardMenu() {
@@ -322,6 +323,10 @@ function syncCardMenu() {
     if (type === 'checkbox') {
       const label = el('label', 'cm-check'); input = el('input'); input.type = 'checkbox'; input.dataset.key = key;
       label.append(input, el('span', '', ph)); box.append(label); continue;
+    }
+    if (type === 'select') { // ph holds the options: [value, label]
+      input = el('select', 'cm-input'); for (const [value, label] of ph) { const o = el('option', '', label); o.value = value; input.append(o); }
+      input.setAttribute('aria-label', key); input.dataset.key = key; box.append(input); continue;
     }
     if (type === 'textarea') { input = el('textarea', 'cm-input'); input.rows = 4; }
     else {
@@ -358,7 +363,8 @@ cmenu.addEventListener('submit', async (e) => {
   if (!title) { $('#cm-title').focus(); return fail('Give it a title.'); }
   const go = $('#cm-go'); go.disabled = true;
   try {
-    await request('POST', '/api/cards', { kind: cstate.kind, title, board: activeBoard, ...form.body(v) });
+    if (cstate.kind === 'sysmon' && v.metric === 'all') { for (const m of ['cpu', 'ram', 'gpu', 'vram', 'disk']) await request('POST', '/api/cards', { kind: 'sysmon', metric: m, title: SYS_LABEL[m], board: activeBoard }); }
+    else await request('POST', '/api/cards', { kind: cstate.kind, title, board: activeBoard, ...form.body(v) });
     $('#cm-title').value = ''; closeCardMenu();
   } catch (err) { fail(err.message); }
   finally { go.disabled = false; }
@@ -372,6 +378,44 @@ addEventListener('pointerdown', (e) => { if (!cmenu.hidden && !cmenu.contains(e.
 const MAX_FILE = 1024 * 1024; // matches server/files.js
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}) => { const n = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
+
+// ---- host status cards (kind sysmon): CPU, RAM, GPU, VRAM, disk of the PC running the core ----
+// The core sends a `sys` sample every 2 s while such a card exists; cards redraw in place from it.
+let sysHist = []; // recent samples, oldest first (the snapshot brings the last 2 minutes)
+const SYS_LABEL = { cpu: 'CPU', ram: 'RAM', gpu: 'GPU', vram: 'VRAM', disk: 'DISK' };
+const fmtGB = (b) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${Math.round((b || 0) / 2 ** 20)} MB`);
+function sysDetail(metric, v) {
+  if (metric === 'cpu') return `${v.cores} threads · ${v.model}`;
+  if (metric === 'gpu') return [v.name, v.temp != null ? `${v.temp}°C` : '', v.power != null ? `${Math.round(v.power)}${v.powerLimit ? ` / ${Math.round(v.powerLimit)}` : ''} W` : '', v.fan != null ? `fan ${v.fan}%` : ''].filter(Boolean).join(' · ');
+  const base = `${fmtGB(v.used)} / ${fmtGB(v.total)}`;
+  if (metric === 'disk') return `${base} · ${fmtGB(v.total - v.used)} free · ${v.mount || ''}`.replace(/ · $/, '');
+  return metric === 'vram' && v.name ? `${base} · ${v.name}` : base;
+}
+// Same parts in every state (waiting, reading, unavailable), so a card keeps its height and a
+// freshly arranged board does not end up overlapping when the first numbers arrive.
+function renderSys(body, card) {
+  const metric = card.metric, last = sysHist.at(-1), v = last?.[metric], ok = v && !v.error;
+  const pct = ok ? clamp(Number(v.pct) || 0, 0, 100) : 0, level = !ok ? '' : pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : '';
+  const val = el('div', `stat-val sys-val ${level}${ok ? '' : ' idle'}`, ok ? String(Math.round(pct)) : last ? 'N/A' : '--');
+  if (ok) val.append(el('span', 'stat-unit', '%'));
+  const bar = el('div', `sys-bar ${level}`), fill = el('div', 'sys-fill'); fill.style.width = `${pct}%`; bar.append(fill);
+  const W = 100, Hh = 24;
+  const svg = svgEl('svg', { class: 'sys-spark', viewBox: `0 0 ${W} ${Hh}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  svg.append(svgEl('line', { class: 'sys-base', x1: 0, y1: Hh - 0.5, x2: W, y2: Hh - 0.5 }));
+  const pts = sysHist.map((s) => s[metric]?.pct).filter((x) => Number.isFinite(x));
+  if (pts.length > 1) { // the last couple of minutes, newest at the right
+    const step = W / (Math.max(pts.length, 30) - 1), x0 = W - step * (pts.length - 1);
+    const line = pts.map((p, i) => `${(x0 + i * step).toFixed(1)},${(Hh - 1 - (p / 100) * (Hh - 2)).toFixed(1)}`).join(' ');
+    svg.append(svgEl('polygon', { class: 'sys-area', points: `${x0.toFixed(1)},${Hh} ${line} ${W},${Hh}` }), svgEl('polyline', { class: 'sys-line', points: line }));
+  }
+  const detail = ok ? sysDetail(metric, v) : !last ? 'Waiting for the first reading…' : (v?.error || `${SYS_LABEL[metric] || metric} reading unavailable`);
+  body.replaceChildren(val, bar, svg, el('div', `caption sys-detail${ok ? '' : ' sys-na'}`, detail));
+}
+function onSys(sample) {
+  sysHist = [...sysHist, sample].slice(-60);
+  for (const c of cards.values()) if (c.data.kind === 'sysmon' && !c.el.hidden) { const b = c.el.querySelector(':scope > .card-body'); if (b) renderSys(b, c.data); }
+  if (focusedId && cards.get(focusedId)?.data.kind === 'sysmon') { const b = stage.querySelector('.card-body'); if (b) renderSys(b, cards.get(focusedId).data); }
+}
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n || 0} B`);
 
 // A page with a folded corner and the extension on it; colour from the file type (tokens.css).
@@ -557,7 +601,7 @@ function fillCard(node, card, full = false) {
   tickers.delete(node);
   const head = el('header', 'card-head');
   const redundant = String(card.title || '').toLowerCase().includes(card.kind);
-  const tag = { todo: 'list', thread: 'reddit' }[card.kind] || card.kind;
+  const tag = { todo: 'list', thread: 'reddit', sysmon: 'system' }[card.kind] || card.kind;
   head.append(el('span', 'card-title', card.title || card.kind), card.placeholder ? el('span', 'card-tag mock', 'MOCK') : el('span', 'card-tag', redundant || String(card.title || '').toLowerCase().includes(tag) ? '' : tag));
   const body = el('div', 'card-body');
   node.classList.forEach((c) => c.startsWith('kind-') && node.classList.remove(c));
@@ -664,6 +708,7 @@ function fillCard(node, card, full = false) {
       if (card.summary) body.append(el('div', 'caption', String(card.summary)));
       break;
     }
+    case 'sysmon': renderSys(body, card); break;
     case 'loading':
       body.append(el('div', 'sk'), el('div', 'sk'), el('div', 'sk'));
       if (card.body) body.append(el('div', 'loading-steps', card.body));
@@ -1131,6 +1176,7 @@ function handle(ev) {
   switch (ev.type) {
     case 'snapshot': {
       const s = ev.state;
+      sysHist = Array.isArray(s.sys?.history) ? s.sys.history.slice(-60) : [];
       if (Number.isFinite(ev.now)) skew = ev.now - Date.now();
       busy = !!s.busy; renderStatus();
       messagesEl.replaceChildren(); msgBodies.clear();
@@ -1172,6 +1218,7 @@ function handle(ev) {
     case 'approval.request': addApproval(ev); break;
     case 'approval.resolved': removeApproval(ev.id); break;
     case 'run': case 'run.event': case 'usage': dash.onEvent(ev); break;
+    case 'sys': onSys(ev.sample); break;
   }
 }
 

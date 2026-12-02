@@ -5,7 +5,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyEvent, emptyState, snapshotOf } from './events.js';
+import { applyEvent, emptyState, snapshotOf, sanitizeCard } from './events.js';
+import { createSysmon, METRICS, METRIC_NAMES } from './sysmon.js';
 import { createMockProvider } from './agent.js';
 import { createClaudeProvider } from './providers/claude.js';
 import { createLocalProvider } from './providers/local.js';
@@ -55,6 +56,7 @@ for (const r of store.listRuns(40).reverse()) state.runs[r.id] = runSummary(r);
 const clients = new Set();
 const pending = new Map();
 let files = null; // created once boards exist; emit() needs it for removals
+let sysmon = null; // host status sampler (sysmon.js); emit() pokes it when a status card appears
 
 function persist(ev) {
   switch (ev.type) {
@@ -69,6 +71,7 @@ function emit(ev) {
   // a card stays on its board when replaced; a new one lands on the board on screen
   if (ev.type === 'card' && !ev.card.board) ev = { ...ev, card: { ...ev.card, board: state.cards[ev.card.id]?.board || state.activeBoard || 'main' } };
   if (ev.type === 'card.remove' && state.cards[ev.id]?.kind === 'file') files?.forget(ev.id); // the file goes with its card
+  if (ev.type === 'card' && ev.card.kind === 'sysmon') setTimeout(() => sysmon?.tick(), 50); // a new status card: numbers now, not in 2 s
   applyEvent(state, ev);
   try { persist(ev); } catch (err) { console.error('persist failed:', err.message); }
   const frame = `data: ${JSON.stringify(ev)}\n\n`;
@@ -133,6 +136,8 @@ const boards = createBoards({ state, emit, store });
 const reddit = createReddit(); // off unless OBELISK_REDDIT_CLIENT_ID / _SECRET are set
 const research = createResearch({ emit, boards, state, usage, dataDir, reddit, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_RESEARCH_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_RESEARCH_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
 files = createFiles({ dataDir, state, emit, boards });
+sysmon = createSysmon({ state, emit, watching: () => clients.size > 0 }); // samples only while a status card exists and a screen is open
+sysmon.start();
 const analysis = createAnalysis({ emit, boards, state, files, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_ANALYSIS_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_ANALYSIS_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
 const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, analysis, cards: () => state.cards, said: () => turnText });
 
@@ -182,6 +187,12 @@ function runTurn(text, { voice = false } = {}) {
     if (cmd) { // handled by the core itself; no model sees it
       const say = (t) => { const mid = randomUUID(); emit({ type: 'message.start', id: mid, role: 'assistant' }); emit({ type: 'message.delta', id: mid, text: t }); emit({ type: 'message.end', id: mid }); };
       if (cmd.type === 'board') { const b = cmd.step ? boards.step(cmd.step) : boards.switchTo(cmd.name); say(`${b.name} board.`); }
+      else if (cmd.type === 'sysstatus') { // one card per metric, on the board on screen (moved here if they exist)
+        const board = state.activeBoard, ids = METRICS.map((m) => 'sys-' + m);
+        for (const m of METRICS) emit({ type: 'card', card: { ...sanitizeCard({ id: 'sys-' + m, kind: 'sysmon', metric: m, title: METRIC_NAMES[m] }), board } });
+        emit({ type: 'arrange', board, ids });
+        say('System status is on the board: CPU, RAM, GPU, VRAM and disk, updating every 2 seconds.');
+      }
       else if (cmd.type === 'analyze') {
         try { const j = analysis.start({ question: cmd.question }); say(`Analysing ${j.files} file${j.files === 1 ? '' : 's'} with Claude (${modelOf.analysis}). The answer will appear on the board in a minute or two.`); }
         catch (err) { say(`Could not start the analysis: ${err.message}`); }
@@ -292,7 +303,7 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown() {
-  runs.shutdown(); research.shutdown(); analysis.shutdown(); provider.close?.();
+  runs.shutdown(); research.shutdown(); analysis.shutdown(); sysmon.stop(); provider.close?.();
   server.close(); store.close(); process.exit(0);
 }
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

@@ -318,3 +318,26 @@ test('cards by hand: validated, fresh ids, the board on screen, only hand-made k
     assert.equal((await add({ kind: 'note', title: 'x' }, { ...auth, origin: 'https://evil.example' })).status, 403);
   } finally { await srv.stop(); }
 });
+
+test('"system status": five live host cards on the board on screen, then samples stream in', async () => {
+  const port = await freePort(); const dataDir = tmp();
+  const srv = bootServer({ OBELISK_PORT: String(port), OBELISK_TOKEN: 'tok', OBELISK_PROVIDER: 'mock', OBELISK_DATA_DIR: dataDir });
+  await waitUp(port);
+  const auth = { authorization: 'Bearer tok', 'content-type': 'application/json', host: `127.0.0.1:${port}` };
+  const events = []; const stop = await sse(port, 'tok', (e) => events.push(e));
+  try {
+    await raw(port, { method: 'POST', path: '/api/boards', headers: auth, body: JSON.stringify({ name: 'Rig' }) });
+    await raw(port, { method: 'POST', path: '/api/boards/rig/activate', headers: auth });
+    await raw(port, { method: 'POST', path: '/api/message', headers: auth, body: JSON.stringify({ text: 'system status' }) });
+    const made = await waitFor(() => { const c = events.filter((e) => e.type === 'card' && e.card.kind === 'sysmon'); return c.length >= 5 && c; });
+    assert.deepEqual(made.map((e) => e.card.metric), ['cpu', 'ram', 'gpu', 'vram', 'disk']);
+    assert.ok(made.every((e) => e.card.board === 'rig' && e.card.id === `sys-${e.card.metric}`));
+    const sample = (await waitFor(() => events.find((e) => e.type === 'sys'), 10000)).sample;
+    assert.ok(sample.cpu.cores > 0 && sample.ram.total > 0);
+    assert.ok(sample.gpu.name || sample.gpu.error, 'a GPU reading, or why there is none');
+    // by hand: one metric
+    const r = await raw(port, { method: 'POST', path: '/api/cards', headers: auth, body: JSON.stringify({ kind: 'sysmon', metric: 'ram', title: 'RAM' }) });
+    assert.equal(r.status, 201); assert.equal(JSON.parse(r.body).card.metric, 'ram');
+    assert.equal((await raw(port, { method: 'POST', path: '/api/cards', headers: auth, body: JSON.stringify({ kind: 'sysmon', metric: 'nope', title: 'x' }) })).status, 400);
+  } finally { stop(); await srv.stop(); }
+});

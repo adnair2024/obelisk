@@ -25,6 +25,8 @@ export function parseCommand(text) {
   if (/^(?:use|switch to|go) claude(?: only| for everything)?$/.test(t)) return { type: 'brain', mode: 'claude' };
   if (/^(?:use|switch to|go) local(?: only| models? only)?$/.test(t)) return { type: 'brain', mode: 'local' };
   if (/^(?:use|switch to|go|back to) (?:hybrid|auto|local first|normal)(?: mode)?$/.test(t)) return { type: 'brain', mode: 'auto' };
+  // "system status": CPU, RAM, GPU, VRAM and disk cards on the board on screen, no model involved.
+  if (/^(?:show(?: me)?|open|check|what(?:'|’)?s|what is|give me|put up)?\s*(?:the |my )?(?:system|sys|pc|computer|host|hardware|machine)\s?(?:status|stats|usage|monitor|health|load)(?: cards?)?$/.test(t)) return { type: 'sysstatus' };
   // Boards. The core checks the name exists; an unknown name falls through to the model.
   if ((m = /^(next|previous|prev|last) board$/.exec(t))) return { type: 'board', step: m[1] === 'next' ? 1 : -1 };
   if ((m = /^(?:(?:switch|go|change|flip|move)(?: back)? to|back to|show(?: me)?|open) (?:the )?(.{1,40}?)(?: board)?$/.exec(t))) return { type: 'board', name: m[1] };
