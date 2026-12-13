@@ -428,8 +428,15 @@ editable cards, ticking, chime), `chart.js` (research charts), `api.js` (token a
 `voice.js`, `orb.js`, `sw.js`,
 `manifest.webmanifest`, `icon.svg`.
 
-- Views (header tabs): BOARD, RUNS, SESSIONS, MEMORY, USAGE, ORB; COMMS and ACTIVITY appear as
-  tabs on phones only (on desktop they are always visible beside the centre view).
+- Views (header tabs): BOARD, RUNS, SESSIONS, MEMORY, USAGE, ORB; on desktop COMMS and ACTIVITY are
+  always visible beside the centre view.
+- Phones (760 px wide or less): the header is one slim row and the views move to a bottom bar
+  (BOARD, COMMS, RUNS, MORE; MORE holds ACTIVITY, SESSIONS, MEMORY, USAGE, ORB). The board is one
+  scrolling column of full-width cards, with no 3D ring, tilt or free positions: a finger that moves
+  scrolls, a tap expands a card, and a card held still for a moment lifts so you can move it up or down
+  or drop it on another board's tab. The order is saved per board and device (`obelisk.stack` in
+  `localStorage`); new cards go on top, and cards that arrive together keep their order. RESEARCH,
+  + CARD, FILE and NEW BOARD sit under one + ADD button.
 - Board: cards land near the centre of what is on screen with a slight tilt; drag to rearrange with
   mouse or touch (positions persist per card in `localStorage`: across as a share of the width, down in
   pixels, so a full board scrolls instead of piling up; dragging near an edge scrolls), tap to expand
@@ -645,3 +652,5 @@ No license has been chosen yet: the repository has no `LICENSE` file and `packag
   (web-only `claude`, validated report, research board with stats, charts, quotes, videos, sources;
   checked with a real quick run); scrolling boards, column ARRANGE; Windows launchers per brain with
   Tailscale links; fixed a touch bug where the expanded card closed as it opened.
+- 2026-12-12: phone layout: the board is one scrolling column on phones (hold a card to move it), a
+  bottom tab bar with MORE, and one + ADD menu on the board. Not yet checked on a real iPhone.

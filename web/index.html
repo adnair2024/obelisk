@@ -55,6 +55,13 @@
           <button type="button" id="file-open" class="btn small" title="Add text files (JSON, Markdown, CSV...) to this board. You can also drop them on the board.">FILE</button>
           <input type="file" id="file-input" multiple hidden>
           <button type="button" id="arrange" class="btn small" hidden>ARRANGE</button>
+          <button type="button" id="add-open" class="btn small phone-only" aria-haspopup="true" aria-expanded="false" aria-controls="add-menu">+ ADD</button>
+        </div>
+        <div id="add-menu" class="board-menu add-menu" hidden>
+          <button type="button" class="btn" data-open="research-open">RESEARCH</button>
+          <button type="button" class="btn" data-open="card-open">CARD</button>
+          <button type="button" class="btn" data-open="file-open">FILE</button>
+          <button type="button" class="btn" data-open="board-add">NEW BOARD</button>
         </div>
         <form id="research-menu" class="board-menu research-menu" hidden autocomplete="off">
           <div class="bm-head">RESEARCH</div>
@@ -165,6 +172,20 @@
         <ul id="activity"></ul>
       </aside>
     </main>
+
+    <nav id="phone-nav" class="phone-only" aria-label="Views">
+      <button type="button" data-view="board" class="on">BOARD</button>
+      <button type="button" data-view="chat">COMMS</button>
+      <button type="button" data-view="runs">RUNS</button>
+      <button type="button" id="more-btn" aria-haspopup="true" aria-expanded="false" aria-controls="more-sheet">MORE</button>
+      <div id="more-sheet" hidden>
+        <button type="button" data-view="activity">ACTIVITY</button>
+        <button type="button" data-view="sessions">SESSIONS</button>
+        <button type="button" data-view="memory">MEMORY</button>
+        <button type="button" data-view="usage">USAGE</button>
+        <button type="button" data-view="orb">ORB</button>
+      </div>
+    </nav>
   </div>
 
   <div id="focus" hidden><button type="button" id="focus-close" class="btn" aria-label="Close">CLOSE ×</button><div id="focus-stage"></div></div>

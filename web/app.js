@@ -586,6 +586,16 @@ try { positions = JSON.parse(localStorage.getItem(POS_KEY) || '{}'); } catch { /
 const savePos = () => localStorage.setItem(POS_KEY, JSON.stringify(positions));
 let zTop = 1, enterIndex = 0;
 
+// Phones: the board is one scrolling column (no free positions, no 3D ring). Each board's card
+// order is kept per device; hold a card to move it up or down, or onto another board's tab.
+const phoneMQ = matchMedia('(max-width: 760px)');
+const isStack = () => phoneMQ.matches;
+const STACK_KEY = 'obelisk.stack';
+let stackOrder = {};
+try { stackOrder = JSON.parse(localStorage.getItem(STACK_KEY) || '{}'); } catch { /* ignore */ }
+const saveStack = () => localStorage.setItem(STACK_KEY, JSON.stringify(stackOrder));
+let lastNew = { id: null, at: 0 }; // cards that arrive together (a research report) keep their order
+
 // Live cards tick locally against the core's clock (skew measured at each snapshot).
 let skew = 0;
 const nowMs = () => Date.now() + skew;
@@ -746,6 +756,7 @@ function fillCard(node, card, full = false) {
 // A position is { x: 0..1 of the free width, a: angle around the orb (ring boards), py: px from
 // the top }. Width follows the screen; height does not, so a full board scrolls instead of piling up.
 function applyPos(c) {
+  if (isStack()) return stackPlace(c);
   const p = positions[c.data.id]; if (!p) return;
   scheduleLinks();
   applySize(c.el, p);
@@ -757,6 +768,31 @@ function applyPos(c) {
   flatStyle(c.el);
   c.el.style.left = `${p.x * Math.max(0, board.clientWidth - c.el.offsetWidth)}px`;
   c.el.style.top = `${p.py}px`;
+}
+// Stack (phone) layout: the card's place in the column comes from its board's order list.
+const stackList = (b = activeBoard) => (stackOrder[b] ||= []);
+function stackPlace(c) {
+  const list = stackList(boardOf(c.data));
+  let i = list.indexOf(c.data.id);
+  if (i < 0) { list.push(c.data.id); i = list.length - 1; saveStack(); }
+  flatStyle(c.el);
+  const s = c.el.style; s.left = ''; s.top = ''; s.width = ''; s.height = '';
+  c.el.classList.remove('sized');
+  s.order = String(i);
+  scheduleLinks();
+}
+// A new card goes on top, or just after the card that arrived a moment before it.
+function stackAdd(c) {
+  const id = c.data.id;
+  if (stackList(boardOf(c.data)).includes(id)) return stackPlace(c);
+  for (const b of Object.keys(stackOrder)) stackOrder[b] = stackOrder[b].filter((x) => x !== id); // moved from another board
+  const list = stackList(boardOf(c.data));
+  const now = performance.now(), after = now - lastNew.at < 3000 ? list.indexOf(lastNew.id) : -1;
+  list.splice(after + 1, 0, id);
+  stackOrder[boardOf(c.data)] = list; saveStack();
+  lastNew = { id, at: now };
+  list.forEach((x, i) => { const o = cards.get(x); if (o) o.el.style.order = String(i); });
+  stackPlace(c);
 }
 const setPos = (c, left, top) => {
   const o = positions[c.data.id] || {};
@@ -770,7 +806,7 @@ const YAW_KEY = 'obelisk.yaw';
 let yaws = {};
 try { yaws = JSON.parse(localStorage.getItem(YAW_KEY) || '{}'); } catch { /* ignore */ }
 let yaw = 0, ringFrame = 0;
-const isRing = () => (boardList.find((b) => b.id === activeBoard)?.mode || 'ring') === 'ring';
+const isRing = () => !isStack() && (boardList.find((b) => b.id === activeBoard)?.mode || 'ring') === 'ring';
 const ringR = () => clamp((board.clientWidth - 270) / 2, 150, 900); // a card at the side still fits on the board
 const norm = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 // The angle that puts a card's centre at this left offset (front half of the ring).
@@ -876,6 +912,7 @@ function fitBody(node) {
 
 // Scatter, don't grid: sample candidates in the visible part of the board, keep the one overlapping least.
 function place(c) {
+  if (isStack()) return stackAdd(c);
   const W = board.clientWidth, H = board.clientHeight, w = c.el.offsetWidth, h = c.el.offsetHeight;
   const maxX = Math.max(0, W - w), maxY = Math.max(0, H - h), top = board.scrollTop;
   // ring: only the front arc (where the viewer is looking) and only the cards in it count
@@ -943,6 +980,7 @@ function onAlert({ id, text }) {
 // byArrival: keep the order the cards arrived in (a research report's order) instead of reading order.
 // only: lay out just these cards (new results) in their own block below the board's other cards.
 function arrange(byArrival = false, only = null) {
+  if (isStack()) return; // a column is already tidy
   let list = [...cards.values()].filter((c) => !c.el.hidden);
   let below = null;
   if (only) {
@@ -1005,14 +1043,15 @@ const COMPACT_FILES = 10;
 function syncArrange() {
   linkEdges = null; // cards changed: links are worked out again on the next draw
   const shown = [...cards.values()].filter((c) => !c.el.hidden);
-  arrangeBtn.hidden = shown.length < 2; $('#board-empty').hidden = shown.length > 0;
-  const compact = shown.filter((c) => c.data.kind === 'file').length > COMPACT_FILES;
+  arrangeBtn.hidden = isStack() || shown.length < 2; $('#board-empty').hidden = shown.length > 0;
+  const compact = !isStack() && shown.filter((c) => c.data.kind === 'file').length > COMPACT_FILES;
   if (board.classList.contains('files-compact') !== compact) { board.classList.toggle('files-compact', compact); scheduleLinks(); }
 }
 // Show the active board's cards. A board nobody has arranged yet starts tidy.
 function showBoard(fresh) {
   const ring = isRing();
   board.classList.toggle('ring', ring);
+  board.classList.toggle('stack', isStack());
   yaw = ring ? (yaws[activeBoard] || 0) : 0; bgOrb.setYaw(-yaw);
   const vis = [];
   for (const c of cards.values()) { c.el.hidden = boardOf(c.data) !== activeBoard; if (!c.el.hidden) vis.push(c); }
@@ -1033,6 +1072,8 @@ function redraw(id) {
 
 function removeCard(id) {
   cards.get(id)?.el.remove(); cards.delete(id); delete positions[id]; savePos(); syncArrange(); scheduleLinks();
+  for (const b of Object.keys(stackOrder)) stackOrder[b] = stackOrder[b].filter((x) => x !== id);
+  saveStack();
   fileText.delete(id);
   if (focusedId === id) closeFocus();
 }
@@ -1044,6 +1085,11 @@ board.addEventListener('pointerdown', (e) => {
   if (!node || e.button > 0) return;
   if (e.target.closest('.card-resize')) return startResize(e, node);
   if (e.target.closest('a, button, input, textarea, select, label, .card-body.scrolls')) return;
+  if (isStack()) { // a finger that moves scrolls the column; one held still for a moment picks the card up
+    drag = { node, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, id: e.pointerId, stack: true, armed: false, moved: false };
+    drag.timer = setTimeout(armStack, 380);
+    return;
+  }
   node.style.zIndex = String(++zTop);
   node.setPointerCapture(e.pointerId);
   drag = { node, x: e.clientX, y: e.clientY, left: node.offsetLeft, top: node.offsetTop, scroll: board.scrollTop, moved: false };
@@ -1068,8 +1114,66 @@ function moveDrag(cx, cy) {
   drag.node.style.top = `${clamp(drag.top + dy, 0, Math.max(board.clientHeight, board.scrollHeight) - drag.node.offsetHeight + 60)}px`;
   scheduleLinks();
 }
+// ---- stack (phone) reordering ----
+function armStack() {
+  if (!drag?.stack) return;
+  const { node } = drag;
+  drag.armed = true;
+  try { node.setPointerCapture(drag.id); } catch { /* the pointer is gone */ }
+  node.classList.add('lifting');
+  navigator.vibrate?.(12);
+  drag.grabY = drag.y - node.getBoundingClientRect().top;
+}
+// Put the card in the slot under the finger, and keep it drawn under the finger.
+function stackMove() {
+  const node = drag.node, id = node.dataset.id;
+  const others = [...cards.values()].filter((c) => !c.el.hidden && c.el !== node).sort((a, b) => Number(a.el.style.order) - Number(b.el.style.order));
+  node.style.translate = '';
+  let i = others.findIndex((c) => { const r = c.el.getBoundingClientRect(); return drag.lastY < r.top + r.height / 2; });
+  if (i < 0) i = others.length;
+  const ids = others.map((c) => c.data.id); ids.splice(i, 0, id);
+  if (ids.join() !== drag.ids?.join()) { drag.ids = ids; ids.forEach((x, k) => { cards.get(x).el.style.order = String(k); }); }
+  node.style.translate = `0 ${drag.lastY - drag.grabY - node.getBoundingClientRect().top}px`;
+  scheduleLinks();
+}
+function stackEdge() {
+  clearInterval(edgeTimer); edgeTimer = 0;
+  const r = board.getBoundingClientRect(), zone = 56;
+  const dir = drag.lastY > r.bottom - zone ? 1 : drag.lastY < r.top + zone && board.scrollTop > 0 ? -1 : 0;
+  if (dir) edgeTimer = setInterval(() => { if (!drag?.armed) return clearInterval(edgeTimer); board.scrollTop += dir * 12; stackMove(); }, 16);
+}
+function endStack(e) {
+  const { node, armed, tab, ids } = drag; clearTimeout(drag.timer); clearInterval(edgeTimer); drag = null;
+  node.classList.remove('lifting'); node.style.translate = ''; tab?.classList.remove('drop');
+  const id = node.dataset.id, up = e.type === 'pointerup';
+  if (!armed) { if (up) tapCard(id); return; }
+  if (up && tab) { // dropped on another board's tab
+    request('POST', `/api/cards/${encodeURIComponent(id)}/move`, { board: tab.dataset.board }).catch(() => {});
+    return;
+  }
+  if (up && ids) { const rest = stackList().filter((x) => !ids.includes(x)); stackOrder[activeBoard] = [...ids, ...rest]; saveStack(); }
+  for (const c of cards.values()) if (!c.el.hidden) stackPlace(c); // a cancelled drag goes back
+}
+// While a card is held, the finger moves the card, not the page (iOS needs this on touchmove).
+board.addEventListener('touchmove', (e) => { if (drag?.armed) e.preventDefault(); }, { passive: false });
+board.addEventListener('contextmenu', (e) => { if (drag?.stack) e.preventDefault(); });
+function tapCard(id) {
+  const c = cards.get(id), p = positions[id];
+  if (c && isRinging(c.data, nowMs())) cardAction(id, 'dismiss'); // tap a ringing card to silence it everywhere
+  else if (isRing() && p?.a != null && Math.abs(norm(p.a - yaw)) > 0.35) spinTo(p.a); // at the side: bring it round first
+  else openFocus(id);
+}
+
 board.addEventListener('pointermove', (e) => {
   if (!drag) return;
+  if (drag.stack) {
+    if (!drag.armed) { if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 8) { clearTimeout(drag.timer); drag = null; } return; }
+    drag.moved = true; drag.lastX = e.clientX; drag.lastY = e.clientY;
+    stackMove(); stackEdge();
+    const tab = document.elementFromPoint(e.clientX, e.clientY)?.closest('.board-tab:not(.on):not(.add)');
+    if (tab !== drag.tab) { drag.tab?.classList.remove('drop'); tab?.classList.add('drop'); drag.tab = tab; }
+    return;
+  }
   if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
   drag.moved = true; drag.node.classList.add('dragging');
   drag.lastX = e.clientX; drag.lastY = e.clientY;
@@ -1080,6 +1184,7 @@ board.addEventListener('pointermove', (e) => {
 });
 const endDrag = (e) => {
   if (!drag) return;
+  if (drag.stack) return endStack(e);
   const { node, moved, tab } = drag; drag = null; clearInterval(edgeTimer);
   node.classList.remove('dragging'); tab?.classList.remove('drop');
   const id = node.dataset.id;
@@ -1089,10 +1194,7 @@ const endDrag = (e) => {
   } else if (moved && e.type === 'pointerup') {
     const c = cards.get(id); if (c) { setPos(c, node.offsetLeft, node.offsetTop); savePos(); applyPos(c); }
   } else if (!moved && e.type === 'pointerup') {
-    const c = cards.get(id), p = positions[id];
-    if (c && isRinging(c.data, nowMs())) cardAction(id, 'dismiss'); // tap a ringing card to silence it everywhere
-    else if (isRing() && p?.a != null && Math.abs(norm(p.a - yaw)) > 0.35) spinTo(p.a); // at the side: bring it round first
-    else openFocus(id);
+    tapCard(id);
   }
 };
 board.addEventListener('pointerup', endDrag);
@@ -1295,16 +1397,33 @@ const voice = createVoice({
 });
 
 // views: one component set, two layouts (desktop shows chat + activity beside the centre view)
-const phone = matchMedia('(max-width: 760px)');
+const phone = phoneMQ;
+// Phones: a bottom bar with the four main views; the rest sit under MORE.
+const moreSheet = $('#more-sheet'), moreBtn = $('#more-btn');
+const MORE_VIEWS = new Set([...moreSheet.querySelectorAll('button')].map((b) => b.dataset.view));
+const setMore = (open) => { moreSheet.hidden = !open; moreBtn.setAttribute('aria-expanded', String(open)); };
 function setView(v) {
   if (!phone.matches && (v === 'chat' || v === 'activity')) v = 'board';
   app.dataset.view = v;
-  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x.dataset.view === v));
+  document.querySelectorAll('#tabs button, #phone-nav button[data-view], #more-sheet button').forEach((x) => x.classList.toggle('on', x.dataset.view === v));
+  moreBtn.classList.toggle('on', MORE_VIEWS.has(v));
+  setMore(false);
   if (v === 'chat') stick(messagesEl);
   dash.onView(v);
 }
 $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.view); });
-phone.addEventListener('change', () => setView(app.dataset.view));
+$('#phone-nav').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b === moreBtn) setMore(moreSheet.hidden); else setView(b.dataset.view);
+});
+addEventListener('pointerdown', (e) => { if (!moreSheet.hidden && !e.target.closest('#phone-nav')) setMore(false); });
+// Phones: RESEARCH, + CARD, FILE and NEW BOARD sit under one + ADD menu.
+const addMenu = $('#add-menu'), addOpen = $('#add-open');
+const setAdd = (open) => { addMenu.hidden = !open; addOpen.setAttribute('aria-expanded', String(open)); };
+addOpen.addEventListener('click', () => setAdd(addMenu.hidden));
+addMenu.addEventListener('click', (e) => { const b = e.target.closest('button[data-open]'); if (!b) return; setAdd(false); $(`#${b.dataset.open}`).click(); });
+addEventListener('pointerdown', (e) => { if (!addMenu.hidden && !addMenu.contains(e.target) && e.target !== addOpen) setAdd(false); });
+phone.addEventListener('change', () => { setMore(false); setAdd(false); setView(app.dataset.view); showBoard(); });
 
 const gate = $('#gate');
 function showGate(msg) { if (msg) $('#gate-msg').textContent = msg; gate.hidden = false; $('#gate-token').focus(); setConn('offline'); }
