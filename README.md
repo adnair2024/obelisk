@@ -654,3 +654,6 @@ No license has been chosen yet: the repository has no `LICENSE` file and `packag
   Tailscale links; fixed a touch bug where the expanded card closed as it opened.
 - 2026-12-12: phone layout: the board is one scrolling column on phones (hold a card to move it), a
   bottom tab bar with MORE, and one + ADD menu on the board. Not yet checked on a real iPhone.
+- 2026-12-17: phone typing and reading: the message box shows on COMMS only and stays above the iOS
+  keyboard (the tab bar hides while typing), 15px text and 16px fields so iOS doesn't zoom, and no
+  background orb or card glow on phones. Not yet checked on a real iPhone.

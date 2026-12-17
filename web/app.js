@@ -1425,6 +1425,24 @@ addMenu.addEventListener('click', (e) => { const b = e.target.closest('button[da
 addEventListener('pointerdown', (e) => { if (!addMenu.hidden && !addMenu.contains(e.target) && e.target !== addOpen) setAdd(false); });
 phone.addEventListener('change', () => { setMore(false); setAdd(false); setView(app.dataset.view); showBoard(); });
 
+// Phones: the on-screen keyboard. iOS slides the page up under the keyboard and leaves the layout
+// height alone, so size the app to the part of the screen still showing and hide the tab bar while typing.
+const vv = window.visualViewport;
+if (vv) {
+  const root = document.documentElement;
+  const fit = () => {
+    if (!phone.matches) { root.style.removeProperty('--vvh'); root.classList.remove('kb'); return; }
+    const kb = vv.height < root.clientHeight - 120; // the keyboard, not the URL bar, is taking the space
+    const atEnd = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 60;
+    root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    root.classList.toggle('kb', kb);
+    if (kb && window.scrollY) window.scrollTo(0, 0); // undo iOS scrolling the whole page
+    if (atEnd) stick(messagesEl);
+  };
+  vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit);
+  phone.addEventListener('change', fit); fit();
+}
+
 const gate = $('#gate');
 function showGate(msg) { if (msg) $('#gate-msg').textContent = msg; gate.hidden = false; $('#gate-token').focus(); setConn('offline'); }
 gate.addEventListener('submit', (e) => {

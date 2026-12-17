@@ -592,3 +592,23 @@ select.cm-input { appearance: none; cursor: pointer; }
   .add-menu { left: auto; right: var(--pad); width: 210px; }
   .add-menu .btn { min-height: 48px; text-align: left; }
 }
+
+/* ---- phone reading and typing: bigger text, 16px fields (iOS zooms on anything smaller),
+   the message box on Chat only and above the keyboard, and lighter painting ---- */
+@media (max-width: 760px) {
+  :root { --fs-body: 15px; --fs-label: 11px; --glow-alpha: 0%; }
+  #app { height: var(--vvh, 100dvh); }
+  html.kb #phone-nav { display: none; }
+  html.kb #composer { padding-bottom: var(--pad); }
+  #app:not([data-view="chat"]) #composer { display: none; }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, select { font-size: 16px !important; }
+  #run-prompt, #memory-newname, #bm-name, #gate-token, #run-project, #run-model { min-height: 44px; }
+  /* the dimmed orb behind every view repaints all the time; drawing it on a phone costs battery and
+     scroll smoothness, and the full ORB view still has its own */
+  #orb-bg { display: none; }
+  /* glow is a big blur on every card; keep the borders, drop the haze */
+  .card { box-shadow: none; animation-name: enter-lite; }
+  .stat-val, .dial-val, .cd-num, .ct-num, .clk-hm { text-shadow: none; }
+  #focus { backdrop-filter: none; background: color-mix(in srgb, var(--bg) 94%, transparent); }
+}
+@keyframes enter-lite { from { opacity: 0; translate: 0 12px; } to { opacity: 1; translate: 0 0; } }
