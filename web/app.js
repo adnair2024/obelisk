@@ -1300,9 +1300,9 @@ function handle(ev) {
       break;
     }
     case 'status': busy = ev.busy; renderStatus(); voice.setBusy(busy); break;
-    case 'message.start': addMessage(ev.id, ev.role); if (ev.role === 'assistant') spoken.add(ev.id); stick(messagesEl); break;
-    case 'message.delta': appendText(ev.id, ev.text); if (spoken.has(ev.id)) voice.messageDelta(ev.id, ev.text); break;
-    case 'message.end': msgBodies.get(ev.id)?.m.classList.remove('streaming'); if (spoken.delete(ev.id)) voice.messageEnd(ev.id); break;
+    case 'message.start': addMessage(ev.id, ev.role); if (ev.role === 'assistant') voice.messageStart(ev.id); stick(messagesEl); break;
+    case 'message.delta': appendText(ev.id, ev.text); voice.messageDelta(ev.id, ev.text); break;
+    case 'message.end': msgBodies.get(ev.id)?.m.classList.remove('streaming'); voice.messageEnd(ev.id); break;
     case 'control': ctl = ev.control; renderControl(); break;
     case 'boards': {
       const prev = activeBoard, wasRing = isRing();
@@ -1389,10 +1389,11 @@ $('#composer').addEventListener('submit', async (e) => {
 });
 
 // voice + orb
-const spoken = new Set();
+// Phones get a TALK button in the tab bar (hold to talk) and a strip above it with what you said.
 const voice = createVoice({
   mirror: bgOrb, canvas: $('#orb-canvas'), micButtons: [$('#mic'), $('#orb-mic')], speakToggle: $('#orb-speak'),
   labelEl: $('#orb-state'), transcriptEl: $('#orb-transcript'), hintEl: $('#orb-hint'), toneEl: $('#orb-panel'),
+  live: { el: $('#ptt-live'), state: $('#ptt-state'), text: $('#ptt-text'), button: $('#ptt') },
   send: (text) => sendMessage(text, true).catch((err) => { $('#orb-hint').hidden = false; $('#orb-hint').textContent = `Could not send: ${err.message}`; }),
 });
 
@@ -1414,7 +1415,7 @@ function setView(v) {
 $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.view); });
 $('#phone-nav').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b === moreBtn) setMore(moreSheet.hidden); else setView(b.dataset.view);
+  if (b === moreBtn) setMore(moreSheet.hidden); else if (b.dataset.view) setView(b.dataset.view); // TALK has no view
 });
 addEventListener('pointerdown', (e) => { if (!moreSheet.hidden && !e.target.closest('#phone-nav')) setMore(false); });
 // Phones: RESEARCH, + CARD, FILE and NEW BOARD sit under one + ADD menu.
