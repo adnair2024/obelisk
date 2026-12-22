@@ -69,7 +69,9 @@ homelab box, reachable over the tailnet only.
   hybrid mode, and any Claude jobs running in the background (research, analysis) with their model.
   The assistant can read them and write only small `ai-*.md` files of its own.
 - **Usage.** The subscription's 5-hour and 7-day windows, from the CLI's own rate-limit events.
-- **Voice + orb.** Tap to speak, replies spoken back; a particle orb reacts to the state.
+- **Voice + orb.** Hold a mic button to talk and let go to send (on phones, TALK in the tab bar), or tap,
+  speak and pause. The answer to a spoken question is short and read out (up to three sentences; the full
+  text stays in COMMS). A particle orb reacts to the state. See "Voice notes" for iPhone setup.
 - **Installable and offline-capable shell** (service worker), state that survives restarts
   (SQLite), approvals for anything that acts on the world.
 
@@ -376,7 +378,7 @@ server/
   agent.js        mock provider (placeholder data)
   stream.js, env.js, security.js
 scripts/          obelisk-head.sh (Linux/macOS head: head / local modes)
-web/              plain HTML/CSS/JS PWA: app.js, live.js, dash.js, voice.js, orb.js, sw.js, tokens.css
+web/              plain HTML/CSS/JS PWA: app.js, live.js, dash.js, voice.js, ptt.js, orb.js, sw.js, tokens.css
 tests/            node:test suites and a fake `claude`
 ```
 
@@ -425,13 +427,14 @@ per-process token.
 Plain HTML/CSS/JS, no build step. Files: `index.html`, `tokens.css` (every color, size and
 duration), `styles.css`, `dash.css`, `app.js` (stream, chat, boards, approvals), `live.js` (live and
 editable cards, ticking, chime), `chart.js` (research charts), `api.js` (token and requests), `dash.js` (runs, sessions, memory, usage),
-`voice.js`, `orb.js`, `sw.js`,
+`voice.js` (mic, spoken replies), `ptt.js` (push-to-talk logic, unit-tested), `orb.js`, `sw.js`,
 `manifest.webmanifest`, `icon.svg`.
 
 - Views (header tabs): BOARD, RUNS, SESSIONS, MEMORY, USAGE, ORB; on desktop COMMS and ACTIVITY are
   always visible beside the centre view.
 - Phones (760 px wide or less): the header is one slim row and the views move to a bottom bar
-  (BOARD, COMMS, RUNS, MORE; MORE holds ACTIVITY, SESSIONS, MEMORY, USAGE, ORB). The board is one
+  (BOARD, COMMS, TALK, RUNS, MORE; MORE holds ACTIVITY, SESSIONS, MEMORY, USAGE, ORB). Hold TALK to speak
+  from any view; a strip above the bar shows what it heard, then THINKING and SPEAKING (tap it to stop). The board is one
   scrolling column of full-width cards, with no 3D ring, tilt or free positions: a finger that moves
   scrolls, a tap expands a card, and a card held still for a moment lifts so you can move it up or down
   or drop it on another board's tab. The order is saved per board and device (`obelisk.stack` in
@@ -609,6 +612,21 @@ On Windows use **Edge** (Chrome also works): both have working recognition, and 
 recognition; Brave blocks it. If you want mic input that never leaves your machine, the next step is a
 local speech-to-text server (e.g. whisper.cpp) behind the core; that is not built.
 
+**Push to talk.** Hold MIC (COMMS), HOLD TO TALK (ORB) or TALK (phone tab bar): it listens while you hold
+and sends when you let go. A quick tap starts listening instead, and a pause of about 1.6 s or a second tap
+sends. Pressing while it speaks cuts it off and listens. Keyboard: Enter or Space on a mic button toggles.
+A reply to speech is asked to be one or two sentences, and at most three are read out.
+
+**iPhone (Safari).** Recognition is Apple's dictation, so it needs Dictation on (Settings > General >
+Keyboard > Enable Dictation) and the microphone allowed for the site (in Safari: aA > Website Settings >
+Microphone). The page is reached over `https://<pc>.<tailnet>.ts.net`, which is a secure context. iOS-specific
+handling: the orb's mic level is synthetic (a second mic capture breaks Safari's recognition and can push
+replies to the quiet earpiece), speech output is unlocked on your first press (iOS only speaks after a
+tap), a recognition that iOS ends while you are still holding is restarted and joined, and repeated text
+in iOS results is folded. Better voices: download an Enhanced or Premium voice in Settings >
+Accessibility > Spoken Content > Voices; the UI picks one when present. If the home-screen app says
+speech recognition isn't available, open the same link in Safari itself.
+
 ## Known limits
 
 - Steering writes one JSON line to a session's inbox socket, following the format used by the
@@ -657,3 +675,9 @@ No license has been chosen yet: the repository has no `LICENSE` file and `packag
 - 2026-12-17: phone typing and reading: the message box shows on COMMS only and stays above the iOS
   keyboard (the tab bar hides while typing), 15px text and 16px fields so iOS doesn't zoom, and no
   background orb or card glow on phones. Not yet checked on a real iPhone.
+- 2026-12-22: push-to-talk: hold to talk and let go to send on every mic button and a new TALK button in
+  the phone tab bar, with a live strip of what it heard; tap-and-pause still works. iPhone Safari fixes
+  (no second mic capture, speech unlocked on the first press, restarts when iOS ends a hold early,
+  repeated results folded, clearer Dictation and microphone hints, Enhanced/Premium voices). Spoken
+  answers capped at three sentences and decided when the reply starts. Logic in `web/ptt.js` with 13 unit
+  tests; wiring checked in jsdom with a fake recognizer. Not yet checked on a real iPhone.
