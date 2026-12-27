@@ -24,7 +24,7 @@ export async function readJson(req) {
   try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis }) {
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis, projects, showProjects }) {
   // [method, regex, handler(ctx) -> { code?, body }, { raw }]  raw: the body is the bytes, not JSON
   const routes = [
     // Upload: the body is the file itself; name and board in the query (?name=notes.md&board=main).
@@ -51,6 +51,15 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
     ['POST', /^\/api\/runs\/([\w-]+)\/cancel$/, async ({ m }) => ({ body: { run: runs.cancel(m[1]) } })],
     ['GET', /^\/api\/runs\/([\w-]+)\/diff$/, async ({ m }) => ({ body: await runs.diff(m[1]) })],
     ['GET', /^\/api\/projects$/, async () => ({ body: { projects: runs.projects() } })],
+    // Project cards: names to pick from (+ CARD), and making or refreshing one (board: as given, else on screen).
+    ['GET', /^\/api\/repos$/, async () => ({ body: { user: projects.user, token: projects.hasToken, mine: (await projects.myRepos().catch(() => [])).filter((r) => !r.fork).map((r) => r.name), local: projects.locals() } })],
+    ['POST', /^\/api\/repos\/cards$/, async ({ body }) => {
+      const board = body.board ? boards.target(body.board, null) : undefined;
+      const f = body.project ? { source: 'one', refs: [String(body.project)] } : await projects.featured();
+      const { made, errors } = await showProjects(f.refs, board || boards.target(undefined, null));
+      if (!made.length) throw Object.assign(new Error(errors.join('; ') || 'no projects'), { code: 400 });
+      return { code: 201, body: { source: f.source, cards: made.map((c) => c.id), errors } };
+    }],
 
     ['GET', /^\/api\/sessions$/, async () => ({ body: { sessions: listSessions().map(publicSession), steers: store.listSteers(20) } })],
     // A UI tap on "send" IS the user's explicit action; brain-initiated steers go through requestApproval instead.

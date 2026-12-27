@@ -25,6 +25,9 @@ export function parseCommand(text) {
   if (/^(?:use|switch to|go) claude(?: only| for everything)?$/.test(t)) return { type: 'brain', mode: 'claude' };
   if (/^(?:use|switch to|go) local(?: only| models? only)?$/.test(t)) return { type: 'brain', mode: 'local' };
   if (/^(?:use|switch to|go|back to) (?:hybrid|auto|local first|normal)(?: mode)?$/.test(t)) return { type: 'brain', mode: 'auto' };
+  // Project cards (GitHub + local git), optionally "... on the <name> board". The core does it.
+  if ((m = /^(?:show|open|list|put up|put|add|get)?\s*(?:me )?(?:all )?(?:of )?(?:my|the) (?:pinned |github |git |open ?source |featured )*(?:projects|repos|repositories)(?: (?:on|to|in) (?:the |my )?(.{1,40}?)(?: board)?)?$/.exec(t))) return { type: 'projects', ...(m[1] ? { board: m[1] } : {}) };
+  if ((m = /^(?:show|open|get)(?: me)? (?:the |my )?(?:project|repo|repository) ([\w.-]+(?:\/[\w.-]+)?)(?: (?:on|to|in) (?:the |my )?(.{1,40}?)(?: board)?)?$/.exec(t))) return { type: 'project', name: m[1], ...(m[2] ? { board: m[2] } : {}) };
   // "system status": CPU, RAM, GPU, VRAM and disk cards on the board on screen, no model involved.
   if (/^(?:show(?: me)?|open|check|what(?:'|’)?s|what is|give me|put up)?\s*(?:the |my )?(?:system|sys|pc|computer|host|hardware|machine)\s?(?:status|stats|usage|monitor|health|load)(?: cards?)?$/.test(t)) return { type: 'sysstatus' };
   // Boards. The core checks the name exists; an unknown name falls through to the model.

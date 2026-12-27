@@ -16,6 +16,16 @@ homelab box, reachable over the tailnet only.
   the board. See "Research".
 - **Cards by hand.** + CARD above the board adds a note, list, stat, link, timer, countdown, counter or
   system card to the board on screen, with no model involved.
+- **Projects.** "show my projects" (optionally "... on the opensource board") puts a card per project on
+  the board: your GitHub repos pinned on your profile (needs `OBELISK_GITHUB_TOKEN`; any token, no permissions)
+  or, without a token, your 6 most recently pushed own repos. "show project bulwark" (or `owner/repo`) shows
+  one. Each card has the description, stars, forks, open issues, licence, languages, last push and recent
+  commits (merges skipped) from GitHub's public API; a repo also cloned under `OBELISK_PROJECTS_ROOT` adds its
+  branch, uncommitted changes and ahead/behind. REFRESH re-reads it; the full view lists recent commits and
+  topics. The brain has `project_info` (also "list" for every repo name), and + CARD > PROJECT suggests your
+  repo names. Set `OBELISK_GITHUB_USER` to your username; `OBELISK_GITHUB=off` never asks GitHub. Without a token
+  GitHub allows 60 lookups an hour, so answers are cached for 10 minutes. Remote URLs lose any embedded
+  credentials, and repo text is untrusted and shown as plain text.
 - **System status.** Say or type "system status" (also "pc stats", "what's my PC usage") and the core
   puts live cards for this PC's CPU, RAM, GPU, VRAM and disk on the board on screen: percentage, a bar,
   the last two minutes as a line, and details (threads and model, GB used of total, GPU name, temperature,
@@ -115,6 +125,8 @@ prints a URL with the token in the hash. Set `OBELISK_TOKEN` to keep it stable.
 | `OBELISK_CLAUDE_MODEL` | `haiku` | model for the everyday chat brain |
 | `OBELISK_RESEARCH_MODEL` / `OBELISK_RESEARCH_TIMEOUT_MIN` | `sonnet` / `15` | model and time limit for research jobs |
 | `OBELISK_YOUTUBE_API_KEY` | none | optional; YouTube Data API instead of reading the public results page |
+| `OBELISK_GITHUB_USER` | none | your GitHub username: "my projects" are your repos |
+| `OBELISK_GITHUB_TOKEN` | none | optional; pinned repos, private repos, 5000 lookups/h instead of 60 |
 | `OBELISK_REDDIT_CLIENT_ID`, `OBELISK_REDDIT_CLIENT_SECRET` | none | a Reddit "script" app's id and secret; without them Reddit threads are off |
 | `OBELISK_DATA_DIR` | `./data` | SQLite db, memory files, run worktrees (git-ignored) |
 | `OBELISK_PROJECTS_ROOT` | parent of this repo | runs may start in git repos directly under it |
