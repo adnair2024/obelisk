@@ -720,3 +720,67 @@ test('sysmon: CPU from os.cpus deltas, nvidia-smi parsing, samples only while a 
   for (const p of ['system status', 'systemstatus', 'show me the system status', "what's my pc usage", 'pc stats']) assert.deepEqual(parseCommand(p), { type: 'sysstatus' }, p);
   for (const p of ['system', 'status', 'what is the status of my run']) assert.equal(parseCommand(p), null, p);
 });
+
+test('projects: GitHub repos and local clones as project cards; pinned with a token, recent without', async () => {
+  const { cleanRemote, parseBranchLine, readmeIntro, topLanguages, createProjects } = await import('../server/projects.js');
+  const { execFileSync } = await import('node:child_process');
+  assert.deepEqual(cleanRemote('https://me:ghp_SECRET@github.com/adnair2024/odyssey.git'), { host: 'github.com', path: 'adnair2024/odyssey', url: 'https://github.com/adnair2024/odyssey', github: { owner: 'adnair2024', repo: 'odyssey' } });
+  assert.ok(!JSON.stringify(cleanRemote('https://me:ghp_SECRET@github.com/a/b')).includes('SECRET'), 'credentials never kept');
+  assert.equal(cleanRemote('git@github.com:a/b.git').url, 'https://github.com/a/b');
+  assert.equal(cleanRemote('not a url'), null);
+  assert.deepEqual(parseBranchLine('## main...origin/main [ahead 1, behind 2]'), { branch: 'main', upstream: 'origin/main', ahead: 1, behind: 2 });
+  assert.deepEqual(parseBranchLine('## feat/x.y'), { branch: 'feat/x.y', upstream: '', ahead: 0, behind: 0 });
+  assert.equal(readmeIntro('# Title\n\n[![ci](x)](y) ![logo](z)\n\nA tiny Go CLI that leaves your agent a [trail](http://x).\n'), 'A tiny Go CLI that leaves your agent a trail.');
+  assert.deepEqual(topLanguages({ Go: 750, Markdown: 9999, Shell: 250 }), [{ label: 'Go', value: 0.75 }, { label: 'Shell', value: 0.25 }], 'docs do not count when there is code');
+
+  // a local clone whose origin is one of the user's GitHub repos
+  const root = tmp(), dir = join(root, 'bulwark'); mkdirSync(dir);
+  const g = (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'pipe' });
+  g('init', '-q', '-b', 'main'); writeFileSync(join(dir, 'main.go'), 'package main\n'); g('add', '.');
+  g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'first commit');
+  g('remote', 'add', 'origin', 'https://me:SECRET@github.com/adnair2024/bulwark.git');
+  writeFileSync(join(dir, 'wip.go'), 'x'); // one uncommitted change
+
+  const calls = [];
+  const res = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => String(body) });
+  const repos = [{ name: 'term-manga' }, { name: 'dateutil', fork: true }, { name: 'bulwark' }, { name: 'temp.nvim' }, { name: 'old', archived: true }].map((r) => ({ owner: { login: 'adnair2024' }, ...r }));
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, auth: init.headers?.authorization, body: init.body });
+    const p = new URL(url).pathname;
+    if (p === '/graphql') return res(200, { data: { user: { pinnedItems: { nodes: [{ name: 'temp.nvim', owner: { login: 'adnair2024' } }, { name: 'bulwark', owner: { login: 'adnair2024' } }] } } } });
+    if (p === '/users/adnair2024/repos') return res(200, repos);
+    if (p.endsWith('/languages')) return res(200, { Go: 900, Shell: 100 });
+    if (p.endsWith('/commits')) return res(200, [{ sha: 'abcdef123', commit: { message: 'Add TUI\n\nbody', author: { name: 'A', date: '2026-12-24T10:00:00Z' } } }]);
+    if (p.endsWith('/readme')) return res(200, '# x\n\nReads the README when there is no description at all.');
+    if (p === '/repos/adnair2024/bulwark') return res(200, { full_name: 'adnair2024/bulwark', description: 'Read-only Linux hardening auditor', stargazers_count: 3, forks_count: 1, open_issues_count: 2, license: { spdx_id: 'MIT' }, default_branch: 'main', pushed_at: '2026-12-24T10:00:00Z', topics: ['security'] });
+    if (p === '/repos/adnair2024/term-manga') return res(200, { full_name: 'adnair2024/term-manga', description: '', stargazers_count: 0 });
+    if (p === '/repos/someone/private-thing') return res(404, {});
+    if (p === '/repos/adnair2024/limited') return res(403, {});
+    return res(404, {});
+  };
+  const pr = createProjects({ projectsRoot: root, user: 'adnair2024', token: '', fetchImpl });
+  assert.deepEqual(await pr.featured(), { source: 'recent', refs: ['adnair2024/term-manga', 'adnair2024/bulwark', 'adnair2024/temp.nvim'] }, 'no token: recent own repos, no forks or archived');
+  const withToken = createProjects({ projectsRoot: root, user: 'adnair2024', token: 'tkn', fetchImpl });
+  assert.deepEqual(await withToken.featured(), { source: 'pinned', refs: ['adnair2024/temp.nvim', 'adnair2024/bulwark'] });
+  assert.equal(calls.find((c) => c.url.endsWith('/graphql')).auth, 'Bearer tkn');
+
+  const c = await pr.card('Bulwark');
+  assert.equal(c.kind, 'repo'); assert.equal(c.id, 'repo-bulwark'); assert.equal(c.ref, 'adnair2024/bulwark');
+  assert.equal(c.github.stars, 3); assert.equal(c.github.license, 'MIT'); assert.equal(c.github.url, 'https://github.com/adnair2024/bulwark');
+  assert.deepEqual(c.langs, [{ label: 'Go', value: 0.9 }, { label: 'Shell', value: 0.1 }]);
+  assert.equal(c.recent[0].msg, 'Add TUI', 'first line of the message only');
+  assert.equal(c.local.branch, 'main'); assert.equal(c.local.changed, 1); assert.equal(c.local.commits_total, 1);
+  assert.ok(!JSON.stringify(c).includes('SECRET'), 'nothing from a credentialed remote reaches the card');
+  assert.match(pr.summary(c), /3 stars.*MIT.*local clone: main, 1 uncommitted/);
+  const tm = await pr.card('term-manga');
+  assert.equal(tm.local, null); assert.equal(tm.description, 'Reads the README when there is no description at all.');
+  await assert.rejects(pr.card('someone/private-thing'), /OBELISK_GITHUB_TOKEN/);
+  await assert.rejects(pr.card('adnair2024/limited'), /rate limit/);
+  await assert.rejects(pr.card('nope-nothing'), /no project "nope-nothing"/);
+  await assert.rejects(pr.card('../etc'), /not a repo name/);
+  const n = calls.length; await pr.card('bulwark'); assert.equal(calls.filter((x) => x.url.includes('/repos/adnair2024/bulwark')).length, calls.slice(0, n).filter((x) => x.url.includes('/repos/adnair2024/bulwark')).length, 'cached for 10 minutes');
+  const offline = createProjects({ projectsRoot: root, user: 'adnair2024', github: false, fetchImpl: async () => { throw new Error('no network'); } });
+  assert.deepEqual(await offline.featured(), { source: 'local', refs: ['bulwark'] });
+  const lc = await offline.card('bulwark');
+  assert.equal(lc.github, null); assert.deepEqual(lc.langs, [{ label: 'Go', value: 1 }], 'languages from the clone');
+});

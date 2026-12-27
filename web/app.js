@@ -311,6 +311,7 @@ const CARD_FORMS = {
   link: { fields: [['href', 'url', 'https://...'], ['summary', 'text', 'What it is (optional)']], title: (v) => hostOf(/^https?:\/\//i.test(v.href) ? v.href : `https://${v.href}`), body: (v) => ({ href: /^https?:\/\//i.test(v.href) ? v.href : `https://${v.href}`, summary: v.summary }) },
   timer: { fields: [['minutes', 'number', 'Minutes, e.g. 25']], title: (v) => `${v.minutes} min timer`, body: (v) => ({ seconds: Math.round(Number(v.minutes) * 60) }) },
   countdown: { fields: [['at', 'datetime-local', ''], ['caption', 'text', 'Caption (optional)']], body: (v) => ({ at: v.at, caption: v.caption }) },
+  repo: { fields: [['project', 'repo', 'Repo name or owner/repo; empty = your pinned projects']], title: (v) => v.project || 'projects', body: (v) => ({ project: v.project }) },
   sysmon: { fields: [['metric', 'select', [['all', 'All five: CPU, RAM, GPU, VRAM, disk'], ['cpu', 'CPU'], ['ram', 'RAM'], ['gpu', 'GPU'], ['vram', 'VRAM'], ['disk', 'Disk']]]], title: (v) => (v.metric === 'all' ? 'all' : SYS_LABEL[v.metric]), body: (v) => ({ metric: v.metric }) },
   counter: { fields: [['goal', 'number', 'Goal (optional)'], ['unit', 'text', 'Unit, e.g. glasses (optional)'], ['daily', 'checkbox', 'Reset every day']], title: 'Counter', body: (v) => ({ goal: v.goal, unit: v.unit, daily: v.daily }) },
 };
@@ -323,6 +324,12 @@ function syncCardMenu() {
     if (type === 'checkbox') {
       const label = el('label', 'cm-check'); input = el('input'); input.type = 'checkbox'; input.dataset.key = key;
       label.append(input, el('span', '', ph)); box.append(label); continue;
+    }
+    if (type === 'repo') { // free text, with the user's repos as suggestions (fetched when the form opens)
+      input = el('input', 'cm-input'); input.setAttribute('list', 'cm-repos'); input.autocapitalize = 'off'; input.spellcheck = false;
+      const dl = el('datalist'); dl.id = 'cm-repos'; box.append(dl);
+      request('GET', '/api/repos').then((r) => { for (const n of [...new Set([...(r.mine || []), ...(r.local || [])])]) { const o = el('option'); o.value = n; dl.append(o); } }).catch(() => {});
+      input.placeholder = ph; input.setAttribute('aria-label', ph); input.dataset.key = key; box.append(input); continue;
     }
     if (type === 'select') { // ph holds the options: [value, label]
       input = el('select', 'cm-input'); for (const [value, label] of ph) { const o = el('option', '', label); o.value = value; input.append(o); }
@@ -363,7 +370,8 @@ cmenu.addEventListener('submit', async (e) => {
   if (!title) { $('#cm-title').focus(); return fail('Give it a title.'); }
   const go = $('#cm-go'); go.disabled = true;
   try {
-    if (cstate.kind === 'sysmon' && v.metric === 'all') { for (const m of ['cpu', 'ram', 'gpu', 'vram', 'disk']) await request('POST', '/api/cards', { kind: 'sysmon', metric: m, title: SYS_LABEL[m], board: activeBoard }); }
+    if (cstate.kind === 'repo') await request('POST', '/api/repos/cards', { project: v.project || undefined, board: activeBoard });
+    else if (cstate.kind === 'sysmon' && v.metric === 'all') { for (const m of ['cpu', 'ram', 'gpu', 'vram', 'disk']) await request('POST', '/api/cards', { kind: 'sysmon', metric: m, title: SYS_LABEL[m], board: activeBoard }); }
     else await request('POST', '/api/cards', { kind: cstate.kind, title, board: activeBoard, ...form.body(v) });
     $('#cm-title').value = ''; closeCardMenu();
   } catch (err) { fail(err.message); }
@@ -415,6 +423,64 @@ function onSys(sample) {
   sysHist = [...sysHist, sample].slice(-60);
   for (const c of cards.values()) if (c.data.kind === 'sysmon' && !c.el.hidden) { const b = c.el.querySelector(':scope > .card-body'); if (b) renderSys(b, c.data); }
   if (focusedId && cards.get(focusedId)?.data.kind === 'sysmon') { const b = stage.querySelector('.card-body'); if (b) renderSys(b, cards.get(focusedId).data); }
+}
+
+// ---- project cards (kind repo): a GitHub repo and/or local clone, made by the core (projects.js) ----
+const LANG_COLOR = { JavaScript: '#f1e05a', TypeScript: '#3178c6', Python: '#3572a5', Go: '#00add8', Lua: '#6b7ee0', Luau: '#00a2ff', Rust: '#dea584', HTML: '#e34c26', CSS: '#8a63d2', SCSS: '#c6538c', Shell: '#89e051', PowerShell: '#4f8bc9', C: '#8a8a8a', 'C++': '#f34b7d', 'C#': '#4aa85a', Java: '#b07219', Kotlin: '#a97bff', Swift: '#f05138', Ruby: '#cc342d', PHP: '#7a86b8', Vue: '#41b883', Svelte: '#ff3e00', Dart: '#00b4ab', 'Jupyter Notebook': '#da5b0b', Dockerfile: '#5b8fc7', Markdown: '#9aa4b2', JSON: '#9aa4b2', YAML: '#cb171e', TOML: '#9c4221' };
+const langColor = (l) => LANG_COLOR[l] || 'var(--ink-faint)';
+const agoShort = (ts) => { if (!ts) return ''; const s = Math.max(0, (Date.now() - ts) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : s < 86400 * 60 ? `${Math.floor(s / 86400)}d ago` : new Date(ts).toISOString().slice(0, 10); };
+const fmtCount = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
+function renderRepo(body, card, full) {
+  const g = card.github, l = card.local;
+  if (card.description) body.append(el('div', 'repo-desc', card.description));
+  const chips = el('div', 'repo-chips');
+  const chip = (text, cls = '') => chips.append(el('span', `repo-chip ${cls}`, text));
+  const branch = l?.branch || g?.branch; if (branch) chip(`⎇ ${branch}`);
+  if (l) {
+    if (l.ahead) chip(`↑${l.ahead}`, 'warn');
+    if (l.behind) chip(`↓${l.behind}`, 'warn');
+    chip(l.changed ? `${l.changed} changed` : 'clean', l.changed ? 'warn' : 'ok');
+  }
+  if (g?.private) chip('private'); if (g?.fork) chip('fork'); if (g?.archived) chip('archived', 'warn');
+  if (g?.license) chip(g.license);
+  if (!g && !card.github_error && l) chip('local only');
+  if (chips.childElementCount) body.append(chips);
+  if (g) {
+    const stats = el('div', 'repo-stats');
+    const stat = (n, label) => { const s = el('span', 'repo-stat'); s.append(el('b', '', fmtCount(n)), ` ${label}`); stats.append(s); };
+    stat(g.stars, g.stars === 1 ? 'star' : 'stars'); stat(g.forks, g.forks === 1 ? 'fork' : 'forks'); stat(g.issues, g.issues === 1 ? 'open issue' : 'open issues');
+    if (g.pushed_at) stats.append(el('span', 'repo-stat dim', `pushed ${agoShort(g.pushed_at)}`));
+    body.append(stats);
+  } else if (l) body.append(el('div', 'repo-stats', `${l.commits_total} commits · ${l.commits_week} this week`));
+  if (card.github_error) body.append(el('div', 'caption repo-warn', `GitHub: ${card.github_error}`));
+  if (Array.isArray(card.langs) && card.langs.length) {
+    const bar = el('div', 'repo-langbar'), legend = el('div', 'repo-langs');
+    for (const x of card.langs) {
+      const seg = el('span'); seg.style.width = `${Math.max(1.5, x.value * 100)}%`; seg.style.background = langColor(x.label); seg.title = `${x.label} ${Math.round(x.value * 100)}%`; bar.append(seg);
+    }
+    for (const x of card.langs.slice(0, full ? 5 : 3)) { const it = el('span', 'repo-lang'); const dot = el('i'); dot.style.background = langColor(x.label); it.append(dot, `${x.label} ${Math.round(x.value * 100)}%`); legend.append(it); }
+    body.append(bar, legend);
+  }
+  const commits = Array.isArray(card.recent) ? card.recent.slice(0, full ? 5 : 1) : [];
+  if (commits.length) {
+    const box = el('div', 'repo-commits');
+    if (full) box.append(el('div', 'repo-head', 'RECENT COMMITS'));
+    for (const c of commits) { const row = el('div', 'repo-commit'); row.append(el('span', 'repo-msg', c.msg || '(no message)'), el('span', 'repo-when', [agoShort(c.at), c.author].filter(Boolean).join(' · '))); box.append(row); }
+    body.append(box);
+  }
+  if (full && g?.topics?.length) { const t = el('div', 'repo-chips'); for (const x of g.topics) t.append(el('span', 'repo-chip topic', x)); body.append(t); }
+  const foot = el('div', 'repo-foot');
+  const url = safeUrl(g?.url); if (url) foot.append(extLink(url, 'src-link', 'GITHUB ↗'));
+  const home = safeUrl(g?.homepage); if (full && home) foot.append(extLink(home, 'src-link', `${hostOf(home).toUpperCase()} ↗`));
+  const refresh = el('button', 'btn small repo-refresh', 'REFRESH'); refresh.type = 'button';
+  refresh.addEventListener('pointerdown', (e) => e.stopPropagation());
+  refresh.addEventListener('click', async (e) => {
+    e.stopPropagation(); refresh.disabled = true; refresh.textContent = 'REFRESHING…';
+    try { await request('POST', '/api/repos/cards', { project: card.ref, board: card.board }); }
+    catch (err) { refresh.textContent = 'FAILED'; refresh.title = err.message; setTimeout(() => { refresh.disabled = false; refresh.textContent = 'REFRESH'; }, 2500); }
+  });
+  foot.append(el('span', 'repo-updated', `updated ${agoShort(card.updated_at)}`), refresh);
+  body.append(foot);
 }
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n || 0} B`);
 
@@ -601,7 +667,7 @@ function fillCard(node, card, full = false) {
   tickers.delete(node);
   const head = el('header', 'card-head');
   const redundant = String(card.title || '').toLowerCase().includes(card.kind);
-  const tag = { todo: 'list', thread: 'reddit', sysmon: 'system' }[card.kind] || card.kind;
+  const tag = { todo: 'list', thread: 'reddit', sysmon: 'system', repo: 'project' }[card.kind] || card.kind;
   head.append(el('span', 'card-title', card.title || card.kind), card.placeholder ? el('span', 'card-tag mock', 'MOCK') : el('span', 'card-tag', redundant || String(card.title || '').toLowerCase().includes(tag) ? '' : tag));
   const body = el('div', 'card-body');
   node.classList.forEach((c) => c.startsWith('kind-') && node.classList.remove(c));
@@ -709,6 +775,7 @@ function fillCard(node, card, full = false) {
       break;
     }
     case 'sysmon': renderSys(body, card); break;
+    case 'repo': renderRepo(body, card, full); break;
     case 'loading':
       body.append(el('div', 'sk'), el('div', 'sk'), el('div', 'sk'));
       if (card.body) body.append(el('div', 'loading-steps', card.body));
@@ -726,7 +793,7 @@ function fillCard(node, card, full = false) {
       const act = (action, opts) => { if (action) return cardAction(card.id, action, opts); redraw(card.id); return Promise.resolve(); };
       const live = LIVE_KINDS.has(card.kind) && renderLive(card, body, act, full);
       if (live) { tickers.set(node, live.tick); live.tick(nowMs(), node); }
-      else body.append(el('div', 'caption', 'Unsupported card kind.'));
+      else body.append(el('div', 'caption', 'This page is older than the core: reload to show this card.'));
     }
   }
   if (full) { const rel = linkedList(card); if (rel) body.append(rel); }
@@ -1175,6 +1242,11 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape' && focusedId) closeF
 function handle(ev) {
   switch (ev.type) {
     case 'snapshot': {
+      // The core now serves different page files (updated and restarted): load them, once.
+      if (ev.web) {
+        if (pageVersion && ev.web !== pageVersion && sessionStorage.getItem('obelisk.reloadedFor') !== ev.web) { sessionStorage.setItem('obelisk.reloadedFor', ev.web); location.reload(); return; }
+        pageVersion ||= ev.web;
+      }
       const s = ev.state;
       sysHist = Array.isArray(s.sys?.history) ? s.sys.history.slice(-60) : [];
       if (Number.isFinite(ev.now)) skew = ev.now - Date.now();
@@ -1224,6 +1296,7 @@ function handle(ev) {
 
 // ---- transport: SSE over fetch (keeps the token in a header, not a URL) ----
 let running = false;
+let pageVersion = ''; // the page files' fingerprint from the first snapshot (see server WEB_VERSION)
 let wake = null; // ends the 401 back-off early when a new token is entered
 async function connect() {
   if (running) return;

@@ -1,12 +1,14 @@
 // Obelisk core: zero-dependency HTTP + SSE server. Owns the agent, tools, memory,
 // runs and approvals. Clients only render events and send input.
 import http from 'node:http';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyEvent, emptyState, snapshotOf, sanitizeCard } from './events.js';
 import { createSysmon, METRICS, METRIC_NAMES } from './sysmon.js';
+import { createProjects } from './projects.js';
 import { createMockProvider } from './agent.js';
 import { createClaudeProvider } from './providers/claude.js';
 import { createLocalProvider } from './providers/local.js';
@@ -32,6 +34,14 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = process.env.OBELISK_HOST || '127.0.0.1';
 const PORT = Number(process.env.OBELISK_PORT || 8787);
 const WEB_DIR = join(ROOT, 'web');
+// A fingerprint of the page files this core serves. Sent with every snapshot: a page that
+// reconnects to a core serving different files (it was updated and restarted) reloads itself,
+// instead of drawing new card kinds with old code.
+const WEB_VERSION = (() => {
+  const h = createHash('sha256');
+  try { for (const f of readdirSync(WEB_DIR).sort()) { try { h.update(f).update(readFileSync(join(WEB_DIR, f))); } catch { /* a folder */ } } } catch { /* no web dir */ }
+  return h.digest('hex').slice(0, 12);
+})();
 const dataDir = resolve(process.env.OBELISK_DATA_DIR || join(ROOT, 'data'));
 const projectsRoot = resolve(process.env.OBELISK_PROJECTS_ROOT || join(ROOT, '..'));
 
@@ -130,6 +140,17 @@ const runs = createRunExecutor({
   timeoutMs: Number(process.env.OBELISK_RUN_TIMEOUT_MIN || 30) * 60_000,
   tools: process.env.OBELISK_RUN_TOOLS ? process.env.OBELISK_RUN_TOOLS.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
 });
+const projects = createProjects({ projectsRoot });
+// Project cards onto a board, laid out together; errors per project are returned, not thrown.
+async function showProjects(refs, board) {
+  const made = [], errors = [];
+  for (const ref of refs) {
+    try { const c = await projects.card(ref); emit({ type: 'card', card: { ...c, board } }); made.push(c); }
+    catch (err) { errors.push(`${ref}: ${err.message}`); }
+  }
+  if (made.length) emit({ type: 'arrange', board, ids: made.map((c) => c.id) });
+  return { made, errors };
+}
 const live = createLive({ state, emit });
 live.start(); // marks anything that ended while the core was off, then watches deadlines
 const boards = createBoards({ state, emit, store });
@@ -139,7 +160,7 @@ files = createFiles({ dataDir, state, emit, boards });
 sysmon = createSysmon({ state, emit, watching: () => clients.size > 0 }); // samples only while a status card exists and a screen is open
 sysmon.start();
 const analysis = createAnalysis({ emit, boards, state, files, usage, dataDir, claudeBin: process.env.OBELISK_CLAUDE_BIN || 'claude', model: process.env.OBELISK_ANALYSIS_MODEL || 'sonnet', timeoutMs: Number(process.env.OBELISK_ANALYSIS_TIMEOUT_MIN || 15) * 60_000, onJobs: () => pushControl() });
-const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, analysis, cards: () => state.cards, said: () => turnText });
+const rawTools = createTools({ memory, runs, store, usage, emit, live, boards, research, files, analysis, cards: () => state.cards, said: () => turnText, projects, showProjects });
 
 // --- taint: has this turn read anything an outsider could have written? ------------------
 // Auto-approve is refused for the rest of a turn once it has. Only tools that return nothing
@@ -160,7 +181,7 @@ const providers = {
   hybrid: () => createHybridProvider({ local: makeLocal(HYBRID_TOOLS), claude: providers.claude(), getMode: () => brainMode, onBrain: setActive }),
 };
 // A small model does better with fewer tools; the rest is reached by escalating to Claude.
-const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'reddit_search', 'analyze_files', 'list_files', 'find_in_files', 'read_file', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
+const HYBRID_TOOLS = ['show_card', 'remove_card', 'card_control', 'board_control', 'research', 'youtube_search', 'reddit_search', 'project_info', 'analyze_files', 'list_files', 'find_in_files', 'read_file', 'memory_list', 'memory_read', 'memory_search', 'memory_remember', 'list_runs', 'list_projects', 'start_run', 'usage'];
 function makeLocal(defaultAllow) {
   const env = process.env.OBELISK_LOCAL_TOOLS;
   return createLocalProvider({
@@ -187,6 +208,15 @@ function runTurn(text, { voice = false } = {}) {
     if (cmd) { // handled by the core itself; no model sees it
       const say = (t) => { const mid = randomUUID(); emit({ type: 'message.start', id: mid, role: 'assistant' }); emit({ type: 'message.delta', id: mid, text: t }); emit({ type: 'message.end', id: mid }); };
       if (cmd.type === 'board') { const b = cmd.step ? boards.step(cmd.step) : boards.switchTo(cmd.name); say(`${b.name} board.`); }
+      else if (cmd.type === 'projects' || cmd.type === 'project') {
+        const board = cmd.board ? boards.target(cmd.board, null, text) : state.activeBoard;
+        try {
+          const f = cmd.type === 'projects' ? await projects.featured() : { source: 'one', refs: [cmd.name] };
+          const { made, errors } = await showProjects(f.refs, board);
+          const which = { pinned: 'your pinned projects', recent: 'your most recently pushed projects (set OBELISK_GITHUB_TOKEN to show your pinned ones)', local: 'your local projects (set OBELISK_GITHUB_USER for GitHub)', one: '' }[f.source];
+          say(made.length ? `${cmd.type === 'projects' ? `Showing ${which}: ${made.map((c) => c.title).join(', ')}.` : `${made[0].title} is on the board.`}${errors.length ? ` Could not show ${errors.join('; ')}.` : ''}` : `Could not show ${errors.join('; ') || 'any projects'}.`);
+        } catch (err) { say(`Could not list projects: ${err.message}`); }
+      }
       else if (cmd.type === 'sysstatus') { // one card per metric, on the board on screen (moved here if they exist)
         const board = state.activeBoard, ids = METRICS.map((m) => 'sys-' + m);
         for (const m of METRICS) emit({ type: 'card', card: { ...sanitizeCard({ id: 'sys-' + m, kind: 'sysmon', metric: m, title: METRIC_NAMES[m] }), board } });
@@ -209,7 +239,7 @@ function runTurn(text, { voice = false } = {}) {
   });
 }
 
-const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis });
+const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis, projects, showProjects });
 
 // --- http ------------------------------------------------------------------
 function json(res, code, body) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); }
@@ -272,7 +302,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/events' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-      res.write(`data: ${JSON.stringify(snapshotOf(state))}\n\n`);
+      res.write(`data: ${JSON.stringify({ ...snapshotOf(state), web: WEB_VERSION })}\n\n`);
       clients.add(res);
       const ping = setInterval(() => res.write(': ping\n\n'), 25000);
       req.on('close', () => { clearInterval(ping); clients.delete(res); });

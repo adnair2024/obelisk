@@ -329,6 +329,7 @@ test('"system status": five live host cards on the board on screen, then samples
     await raw(port, { method: 'POST', path: '/api/boards', headers: auth, body: JSON.stringify({ name: 'Rig' }) });
     await raw(port, { method: 'POST', path: '/api/boards/rig/activate', headers: auth });
     await raw(port, { method: 'POST', path: '/api/message', headers: auth, body: JSON.stringify({ text: 'system status' }) });
+    assert.match(events.find((e) => e.type === 'snapshot').web, /^[0-9a-f]{12}$/, 'snapshots carry the page files\' fingerprint');
     const made = await waitFor(() => { const c = events.filter((e) => e.type === 'card' && e.card.kind === 'sysmon'); return c.length >= 5 && c; });
     assert.deepEqual(made.map((e) => e.card.metric), ['cpu', 'ram', 'gpu', 'vram', 'disk']);
     assert.ok(made.every((e) => e.card.board === 'rig' && e.card.id === `sys-${e.card.metric}`));

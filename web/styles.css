@@ -96,6 +96,32 @@ main { transition: grid-template-columns var(--t-med) var(--ease); }
 .cm-input[type="datetime-local"] { color-scheme: dark; }
 .cm-check { display: flex; align-items: center; gap: 8px; color: var(--ink-dim); font-size: var(--fs-label); letter-spacing: var(--tracking); text-transform: uppercase; cursor: pointer; }
 .cm-check input { accent-color: var(--tone); width: 16px; height: 16px; }
+/* Project cards (repo) */
+.repo-desc { color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+#focus .repo-desc, .card.sized .repo-desc { display: block; -webkit-line-clamp: unset; }
+.repo-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.repo-chip { padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent); border-radius: 3px; color: var(--ink-dim); font-size: 10px; letter-spacing: .04em; white-space: nowrap; }
+.repo-chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.repo-chip.warn { color: var(--busy); border-color: color-mix(in srgb, var(--busy) 45%, transparent); }
+.repo-chip.topic { border-style: dashed; }
+.repo-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 9px; color: var(--ink-dim); font-size: 11px; }
+.repo-stat b { color: var(--ink); font-weight: 700; }
+.repo-stat.dim { color: var(--ink-faint); }
+.repo-warn { color: var(--busy); font-size: 11px; }
+.repo-langbar { display: flex; gap: 2px; height: 6px; margin-top: 11px; border-radius: 3px; overflow: hidden; }
+.repo-langbar span { height: 100%; }
+.repo-langs { display: flex; flex-wrap: wrap; gap: 3px 10px; margin-top: 6px; font-size: 10px; color: var(--ink-dim); }
+.repo-lang i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
+.repo-commits { margin-top: 10px; display: flex; flex-direction: column; gap: 5px; }
+.repo-head { font-size: var(--fs-label); letter-spacing: var(--tracking); color: var(--ink-faint); }
+.repo-commit { display: flex; flex-direction: column; gap: 1px; padding-left: 8px; border-left: 2px solid color-mix(in srgb, var(--tone) 35%, transparent); }
+.repo-msg { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#focus .repo-msg { white-space: normal; overflow-wrap: anywhere; }
+.repo-when { color: var(--ink-faint); font-size: 10px; }
+.repo-foot { display: flex; align-items: center; gap: 10px; margin-top: 11px; }
+.repo-foot .src-link { display: inline-block; margin: 0; white-space: nowrap; }
+.repo-updated { margin-left: auto; color: var(--ink-faint); font-size: 10px; white-space: nowrap; }
+.repo-refresh { min-height: 24px; padding: 0 8px; font-size: 9px; }
 /* Host status cards (sysmon) */
 .sys-val { line-height: 1; }
 .sys-val.warm { color: var(--busy, #d8b25a); }
