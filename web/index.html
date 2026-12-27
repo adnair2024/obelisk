@@ -41,7 +41,7 @@
       </section>
 
       <form id="composer" autocomplete="off">
-        <button type="button" id="mic" class="mic" aria-label="Speak">MIC</button>
+        <button type="button" id="mic" class="mic" aria-label="Hold to talk" title="Hold to talk, let go to send. Or tap, speak and pause.">MIC</button>
         <textarea id="input" rows="1" placeholder="Message Obelisk" enterkeyhint="send" aria-label="Message"></textarea>
         <button type="submit" id="send">SEND</button>
       </form>
@@ -161,7 +161,7 @@
           <div id="orb-transcript"></div>
           <p id="orb-hint" class="empty" hidden></p>
           <div class="orb-actions">
-            <button type="button" id="orb-mic" class="mic big">TAP TO SPEAK</button>
+            <button type="button" id="orb-mic" class="mic big" title="Hold to talk, let go to send. Or tap, speak and pause.">HOLD TO TALK</button>
             <button type="button" id="orb-speak" class="btn small"></button>
           </div>
         </div>
@@ -176,6 +176,7 @@
     <nav id="phone-nav" class="phone-only" aria-label="Views">
       <button type="button" data-view="board" class="on">BOARD</button>
       <button type="button" data-view="chat">COMMS</button>
+      <button type="button" id="ptt" class="ptt" aria-label="Hold to talk"><span class="ptt-dot" aria-hidden="true"></span>TALK</button>
       <button type="button" data-view="runs">RUNS</button>
       <button type="button" id="more-btn" aria-haspopup="true" aria-expanded="false" aria-controls="more-sheet">MORE</button>
       <div id="more-sheet" hidden>
@@ -185,6 +186,7 @@
         <button type="button" data-view="usage">USAGE</button>
         <button type="button" data-view="orb">ORB</button>
       </div>
+      <div id="ptt-live" role="status" aria-live="polite" hidden><div id="ptt-state"></div><p id="ptt-text"></p></div>
     </nav>
   </div>
 
