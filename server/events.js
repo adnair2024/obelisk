@@ -33,6 +33,7 @@
 //   chart   { chart: bar|line, points: [{ label, value }], unit?, caption?, source_url? }
 //   sysmon  { metric: cpu|ram|gpu|vram|disk }       live usage of the host PC; numbers come from sys events (sysmon.js)
 //   thread  { href, sub, summary?, top?: [comment text], comments? }   a Reddit thread (reddit.js); href is rebuilt from sub + id
+//   doc     { doc_url, body, section?, pulled_at }       part of a Claude Doc (Markdown), read through the Claude Docs connector; doc_url is https://claude.ai/... only
 //   stat, article also take source_url
 //   live kinds (timer, stopwatch, countdown, clock): see live.js
 //   file    { name, ext, ftype, size, lines, summary, preview }   uploads only (files.js), never from a model
@@ -41,7 +42,30 @@
 import { LIVE_KINDS, sanitizeLive } from './live.js';
 import { METRICS, METRIC_NAMES, HISTORY } from './sysmon.js';
 
-export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading', 'quote', 'video', 'sources', 'chart', 'thread', 'sysmon', ...LIVE_KINDS];
+export const CARD_KINDS = ['stat', 'bars', 'article', 'media', 'link', 'loading', 'quote', 'video', 'sources', 'chart', 'thread', 'sysmon', 'doc', ...LIVE_KINDS];
+
+// A doc card's Markdown split at its top heading level: [{ heading, body }], text kept verbatim.
+// Text before the first heading becomes "Overview". Headings inside code fences do not count.
+export function splitDocSections(md) {
+  const lines = String(md ?? '').replace(/\r\n?/g, '\n').split('\n');
+  let fence = false; const heads = [];
+  lines.forEach((l, i) => { if (/^\s*(```|~~~)/.test(l)) fence = !fence; else if (!fence) { const m = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(l); if (m) heads.push({ i, level: m[1].length, text: m[2] }); } });
+  if (!heads.length) return [];
+  const top = Math.min(...heads.map((h) => h.level)), cuts = heads.filter((h) => h.level === top);
+  const out = [], pre = lines.slice(0, cuts[0].i).join('\n').trim();
+  if (pre) out.push({ heading: 'Overview', body: pre });
+  cuts.forEach((h, k) => { const body = lines.slice(h.i + 1, k + 1 < cuts.length ? cuts[k + 1].i : lines.length).join('\n').trim(); if (body) out.push({ heading: h.text.replace(/[*_`]/g, ''), body }); });
+  return out;
+}
+
+// A Claude Docs link: https on claude.ai only (the doc card's link back), or ''.
+export function claudeDocUrl(href) {
+  try {
+    const u = new URL(String(href));
+    if (u.protocol !== 'https:' || u.hostname !== 'claude.ai' || u.username || u.password) return '';
+    return u.href;
+  } catch { return ''; }
+}
 
 // A Reddit thread from any common link form: { sub, id } or null. Only real thread paths count.
 export function redditThread(href) {
@@ -175,6 +199,11 @@ export function sanitizeCard(c, now = Date.now()) {
       const t = redditThread(c.href); if (!t) throw new Error('thread needs a reddit.com/r/<sub>/comments/<id> link');
       const top = (Array.isArray(c.top) ? c.top : []).map((x) => str(x, 240).trim()).filter(Boolean).slice(0, 4);
       Object.assign(out, { href: `https://www.reddit.com/r/${t.sub}/comments/${t.id}/`, sub: t.sub, summary: str(c.summary, 600), top, comments: str(c.comments, 40) }); break;
+    }
+    case 'doc': { // part of one of the user's Claude Docs, read by the brain through the Claude Docs connector
+      const href = claudeDocUrl(c.doc_url); if (!href) throw new Error('doc needs doc_url: the doc\'s https://claude.ai/... link');
+      if (!str(c.body, 1).trim()) throw new Error('doc needs body: the part of the doc to show (Markdown)');
+      Object.assign(out, { doc_url: href, body: str(c.body, 6000), section: str(c.section, 120), pulled_at: now }); break;
     }
     case 'sysmon':
       if (!METRICS.includes(c.metric)) throw new Error(`sysmon needs metric: one of ${METRICS.join(', ')}`);

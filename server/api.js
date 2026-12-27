@@ -3,7 +3,7 @@ import { listSessions, publicSession } from './sessions.js';
 import { steerSession } from './tools.js';
 import { MAX_FILE } from './files.js';
 import { randomBytes } from 'node:crypto';
-import { sanitizeCard } from './events.js';
+import { sanitizeCard, splitDocSections } from './events.js';
 
 // Kinds a person can add by hand from the HUD (+ CARD). Validated like any model card.
 export const MANUAL_KINDS = ['note', 'todo', 'stat', 'link', 'article', 'quote', 'media', 'timer', 'stopwatch', 'countdown', 'counter', 'clock', 'sysmon'];
@@ -24,7 +24,7 @@ export async function readJson(req) {
   try { return s ? JSON.parse(s) : {}; } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis, projects, showProjects }) {
+export function createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis, projects, showProjects, cards = () => ({}) }) {
   // [method, regex, handler(ctx) -> { code?, body }, { raw }]  raw: the body is the bytes, not JSON
   const routes = [
     // Upload: the body is the file itself; name and board in the query (?name=notes.md&board=main).
@@ -88,6 +88,23 @@ export function createApi({ store, memory, runs, usage, runTurn, resolveApproval
     // Buttons and edits on live cards (pause, +1m, lap, check an item, +1...). The brain does the same through card_control.
     ['POST', /^\/api\/cards\/([\w.-]{1,64})\/action$/, async ({ m, body }) => ({ body: { card: live.act(m[1], String(body.action ?? ''), { seconds: body.seconds, text: body.text, item: body.item, value: body.value }) } })],
 
+    ['POST', /^\/api\/cards\/([\w.-]{1,64})\/split$/, async ({ m }) => { // a doc card -> one card per section, same text, same doc link
+      const c = cards()[m[1]];
+      if (!c || c.kind !== 'doc') throw Object.assign(new Error('only a doc card can be split'), { code: 400 });
+      const parts = splitDocSections(c.body);
+      if (parts.length < 2) throw Object.assign(new Error('this card has only one section'), { code: 400 });
+      const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'part';
+      const base = c.id.slice(0, 30), made = [], used = new Set(Object.keys(cards()));
+      for (const p of parts.slice(0, 16)) {
+        let id = `${base}-${slug(p.heading)}`; for (let n = 2; used.has(id) && id !== c.id; n++) id = `${base}-${slug(p.heading)}-${n}`;
+        used.add(id);
+        const card = { ...sanitizeCard({ id, kind: 'doc', title: p.heading, doc_url: c.doc_url, section: p.heading, body: p.body }, c.pulled_at || Date.now()), board: c.board };
+        emit({ type: 'card', card }); made.push(id);
+      }
+      if (!made.includes(c.id)) emit({ type: 'card.remove', id: c.id });
+      emit({ type: 'arrange', board: c.board, ids: made });
+      return { code: 201, body: { cards: made } };
+    }],
     ['POST', /^\/api\/cards\/([\w.-]{1,64})\/move$/, async ({ m, body }) => ({ body: { board: boards.moveCard(m[1], body.board) } })],
 
     // Boards: create, rename/recolour, delete, put on screen.

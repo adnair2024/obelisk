@@ -312,6 +312,7 @@ const CARD_FORMS = {
   timer: { fields: [['minutes', 'number', 'Minutes, e.g. 25']], title: (v) => `${v.minutes} min timer`, body: (v) => ({ seconds: Math.round(Number(v.minutes) * 60) }) },
   countdown: { fields: [['at', 'datetime-local', ''], ['caption', 'text', 'Caption (optional)']], body: (v) => ({ at: v.at, caption: v.caption }) },
   repo: { fields: [['project', 'repo', 'Repo name or owner/repo; empty = your pinned projects']], title: (v) => v.project || 'projects', body: (v) => ({ project: v.project }) },
+  doc: { fields: [['doc', 'text', 'Doc name or claude.ai link'], ['what', 'text', 'Which part (empty = the whole doc)']], title: (v) => v.doc, body: (v) => v },
   sysmon: { fields: [['metric', 'select', [['all', 'All five: CPU, RAM, GPU, VRAM, disk'], ['cpu', 'CPU'], ['ram', 'RAM'], ['gpu', 'GPU'], ['vram', 'VRAM'], ['disk', 'Disk']]]], title: (v) => (v.metric === 'all' ? 'all' : SYS_LABEL[v.metric]), body: (v) => ({ metric: v.metric }) },
   counter: { fields: [['goal', 'number', 'Goal (optional)'], ['unit', 'text', 'Unit, e.g. glasses (optional)'], ['daily', 'checkbox', 'Reset every day']], title: 'Counter', body: (v) => ({ goal: v.goal, unit: v.unit, daily: v.daily }) },
 };
@@ -365,12 +366,14 @@ cmenu.addEventListener('submit', async (e) => {
   if (cstate.kind === 'stat' && !v.value) return fail('Give it a value.');
   if (cstate.kind === 'link' && !v.href) return fail('Paste a link.');
   if (cstate.kind === 'timer' && !(Number(v.minutes) > 0)) return fail('How many minutes?');
+  if (cstate.kind === 'doc' && !v.doc) return fail('Which doc? A name or its claude.ai link.');
   let title = $('#cm-title').value.trim();
   if (!title) title = typeof form.title === 'function' ? form.title(v) : form.title || '';
   if (!title) { $('#cm-title').focus(); return fail('Give it a title.'); }
   const go = $('#cm-go'); go.disabled = true;
   try {
-    if (cstate.kind === 'repo') await request('POST', '/api/repos/cards', { project: v.project || undefined, board: activeBoard });
+    if (cstate.kind === 'doc') await askDoc(`From my Claude Docs, put ${v.what ? `the "${v.what}" part of ` : ''}"${v.doc}" on this board as a doc card${$('#cm-title').value.trim() ? ` titled "${title}"` : ''}.`);
+    else if (cstate.kind === 'repo') await request('POST', '/api/repos/cards', { project: v.project || undefined, board: activeBoard });
     else if (cstate.kind === 'sysmon' && v.metric === 'all') { for (const m of ['cpu', 'ram', 'gpu', 'vram', 'disk']) await request('POST', '/api/cards', { kind: 'sysmon', metric: m, title: SYS_LABEL[m], board: activeBoard }); }
     else await request('POST', '/api/cards', { kind: cstate.kind, title, board: activeBoard, ...form.body(v) });
     $('#cm-title').value = ''; closeCardMenu();
@@ -430,6 +433,36 @@ const LANG_COLOR = { JavaScript: '#f1e05a', TypeScript: '#3178c6', Python: '#357
 const langColor = (l) => LANG_COLOR[l] || 'var(--ink-faint)';
 const agoShort = (ts) => { if (!ts) return ''; const s = Math.max(0, (Date.now() - ts) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : s < 86400 * 60 ? `${Math.floor(s / 86400)}d ago` : new Date(ts).toISOString().slice(0, 10); };
 const fmtCount = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0));
+// ---- Claude Doc cards (kind doc): part of one of the user's Claude Docs, pulled by the brain ----
+// The core cannot read Claude Docs itself (only the brain has the connector), so REFRESH asks the brain.
+const askDoc = (text) => request('POST', '/api/message', { text });
+function renderDoc(body, card, full) {
+  if (card.section) { const chips = el('div', 'repo-chips doc-section'); chips.append(el('span', 'repo-chip', `§ ${card.section}`)); body.append(chips); }
+  const md = el('div', `doc-body md${full ? ' full' : ''}`); md.append(renderMarkdown(card.body || '')); body.append(md);
+  const foot = el('div', 'repo-foot');
+  const url = safeUrl(card.doc_url); if (url) foot.append(extLink(url, 'src-link', 'OPEN DOC ↗'));
+  const refresh = el('button', 'btn small repo-refresh', 'REFRESH'); refresh.type = 'button';
+  refresh.addEventListener('pointerdown', (e) => e.stopPropagation());
+  refresh.addEventListener('click', async (e) => {
+    e.stopPropagation(); refresh.disabled = true; refresh.textContent = 'ASKED';
+    const part = card.section ? ` (the "${card.section}" part)` : '';
+    try { await askDoc(`Refresh the doc card "${card.id}" from ${card.doc_url}${part}.`); }
+    catch (err) { refresh.textContent = 'FAILED'; refresh.title = err.message; }
+    setTimeout(() => { refresh.disabled = false; refresh.textContent = 'REFRESH'; }, 4000);
+  });
+  if ((String(card.body || '').match(/^#{1,4}\s+\S/gm) || []).length >= 2) {
+    const split = el('button', 'btn small repo-refresh', 'SPLIT'); split.type = 'button'; split.title = 'One card per section';
+    split.addEventListener('pointerdown', (e) => e.stopPropagation());
+    split.addEventListener('click', async (e) => {
+      e.stopPropagation(); split.disabled = true;
+      try { await request('POST', `/api/cards/${encodeURIComponent(card.id)}/split`); }
+      catch (err) { split.textContent = 'FAILED'; split.title = err.message; setTimeout(() => { split.disabled = false; split.textContent = 'SPLIT'; }, 2500); }
+    });
+    foot.append(split);
+  }
+  foot.append(el('span', 'repo-updated', `pulled ${agoShort(card.pulled_at)}`), refresh);
+  body.append(foot);
+}
 function renderRepo(body, card, full) {
   const g = card.github, l = card.local;
   if (card.description) body.append(el('div', 'repo-desc', card.description));
@@ -677,7 +710,7 @@ function fillCard(node, card, full = false) {
   tickers.delete(node);
   const head = el('header', 'card-head');
   const redundant = String(card.title || '').toLowerCase().includes(card.kind);
-  const tag = { todo: 'list', thread: 'reddit', sysmon: 'system', repo: 'project' }[card.kind] || card.kind;
+  const tag = { todo: 'list', thread: 'reddit', sysmon: 'system', repo: 'project', doc: 'claude doc' }[card.kind] || card.kind;
   head.append(el('span', 'card-title', card.title || card.kind), card.placeholder ? el('span', 'card-tag mock', 'MOCK') : el('span', 'card-tag', redundant || String(card.title || '').toLowerCase().includes(tag) ? '' : tag));
   const body = el('div', 'card-body');
   node.classList.forEach((c) => c.startsWith('kind-') && node.classList.remove(c));
@@ -786,6 +819,7 @@ function fillCard(node, card, full = false) {
     }
     case 'sysmon': renderSys(body, card); break;
     case 'repo': renderRepo(body, card, full); break;
+    case 'doc': renderDoc(body, card, full); break;
     case 'loading':
       body.append(el('div', 'sk'), el('div', 'sk'), el('div', 'sk'));
       if (card.body) body.append(el('div', 'loading-steps', card.body));

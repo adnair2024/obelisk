@@ -239,7 +239,7 @@ function runTurn(text, { voice = false } = {}) {
   });
 }
 
-const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis, projects, showProjects });
+const api = createApi({ store, memory, runs, usage, runTurn, resolveApproval, emit, setAuto, setBrain, control, live, boards, research, files, analysis, projects, showProjects, cards: () => state.cards });
 
 // --- http ------------------------------------------------------------------
 function json(res, code, body) { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); }

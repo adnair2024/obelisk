@@ -114,6 +114,16 @@ test('sanitizeCard clamps and rejects untrusted card input', () => {
   assert.equal(sanitizeCard({ id: 'l', kind: 'link', href: 'https://example.com/a' }).href, 'https://example.com/a');
 });
 
+test('doc cards: part of a Claude Doc, linked back to claude.ai only', () => {
+  const ok = { id: 'doc-roadmap', kind: 'doc', title: 'Roadmap', doc_url: 'https://claude.ai/artifact/abc', body: '## Q1\n- ship', section: 'Q1' };
+  const c = sanitizeCard({ ...ok, extra: 1 }, 1000);
+  assert.deepEqual(c, { id: 'doc-roadmap', kind: 'doc', title: 'Roadmap', doc_url: 'https://claude.ai/artifact/abc', body: '## Q1\n- ship', section: 'Q1', pulled_at: 1000 });
+  for (const doc_url of ['http://claude.ai/artifact/abc', 'https://evil.example/claude.ai', 'https://claude.ai.evil.example/x', 'https://u:p@claude.ai/x', 'javascript:alert(1)', ''])
+    assert.throws(() => sanitizeCard({ ...ok, doc_url }), /doc_url/, doc_url);
+  assert.throws(() => sanitizeCard({ ...ok, body: '  ' }), /body/);
+  assert.equal(sanitizeCard({ ...ok, body: 'x'.repeat(9000) }).body.length, 6000);
+});
+
 test('reducer keeps runs and usage for snapshots', () => {
   const s = emptyState();
   applyEvent(s, { type: 'run', run: { id: 'r', created_at: 1 } }); applyEvent(s, { type: 'usage', usage: { five_hour: {} } });
@@ -783,4 +793,41 @@ test('projects: GitHub repos and local clones as project cards; pinned with a to
   assert.deepEqual(await offline.featured(), { source: 'local', refs: ['bulwark'] });
   const lc = await offline.card('bulwark');
   assert.equal(lc.github, null); assert.deepEqual(lc.langs, [{ label: 'Go', value: 1 }], 'languages from the clone');
+});
+
+test('hybrid: requests for docs, email or calendar go straight to Claude (only it has the connectors)', async () => {
+  const { createHybridProvider, CONNECTOR_REQUEST } = await import('../server/providers/hybrid.js');
+  for (const t of ['pull all information from my home workout doc', 'put the goals from my roadmap doc on the board', 'Refresh the doc card "doc-x" from https://claude.ai/artifact/a', 'any new emails?', "what's on my calendar tomorrow", 'find the budget in my Google Drive'])
+    assert.ok(CONNECTOR_REQUEST.test(t), t);
+  for (const t of ['set a timer for 5 minutes', 'show my projects', 'system status', 'what is a docker container', 'analyze: the csv'])
+    assert.ok(!CONNECTOR_REQUEST.test(t), t);
+  const used = [];
+  const mk = (name) => ({ detail: name, handle: async () => { used.push(name); return {}; } });
+  let mode = 'auto';
+  const h = createHybridProvider({ local: mk('local'), claude: mk('claude'), getMode: () => mode });
+  const ctx = { emit: () => {} };
+  await h.handle('pull everything from my home workout doc', ctx); await h.handle('set a timer for 5 minutes', ctx);
+  mode = 'local'; await h.handle('pull everything from my home workout doc', ctx);
+  assert.deepEqual(used, ['claude', 'local', 'local']); // "local" mode never uses Claude
+});
+
+test('doc cards split into one card per section, text verbatim', async () => {
+  const { splitDocSections } = await import('../server/events.js');
+  const md = 'Intro line.\n\n## Goal\n| a | b |\n|---|---|\n| 1 | 2 |\n\n### Sub\n- x\n\n## Steps\n```\n## not a heading\n```\n- walk\n\n## Empty\n';
+  const parts = splitDocSections(md);
+  assert.deepEqual(parts.map((p) => p.heading), ['Overview', 'Goal', 'Steps']);
+  assert.equal(parts[1].body, '| a | b |\n|---|---|\n| 1 | 2 |\n\n### Sub\n- x');
+  assert.ok(parts[2].body.includes('## not a heading'));
+  assert.deepEqual(splitDocSections('no headings'), []);
+  const { createApi } = await import('../server/api.js');
+  const cards = { d: { id: 'd', kind: 'doc', title: 'Plan', doc_url: 'https://claude.ai/artifact/x', body: md, pulled_at: 5, board: 'health' }, n: { id: 'n', kind: 'note', text: 'x' } };
+  const events = []; const emit = (e) => { events.push(e); if (e.type === 'card') cards[e.card.id] = e.card; if (e.type === 'card.remove') delete cards[e.id]; };
+  const handle = createApi({ emit, cards: () => cards });
+  const call = async (path) => { let out; const req = { method: 'POST', async *[Symbol.asyncIterator]() { yield Buffer.from('{}'); } }; await handle(req, {}, new URL('http://x' + path), (_res, code, body) => { out = { code, body }; }); return out; };
+  const r = await call('/api/cards/d/split');
+  assert.equal(r.code, 201); assert.deepEqual(r.body.cards, ['d-overview', 'd-goal', 'd-steps']);
+  assert.equal(cards.d, undefined);
+  assert.equal(cards['d-goal'].doc_url, 'https://claude.ai/artifact/x'); assert.equal(cards['d-goal'].board, 'health'); assert.equal(cards['d-goal'].pulled_at, 5); assert.equal(cards['d-goal'].section, 'Goal');
+  assert.equal((await call('/api/cards/n/split')).code, 400);
+  assert.equal((await call('/api/cards/d-steps/split')).code, 400); // one section (its fenced '##' is not a heading): nothing to split
 });

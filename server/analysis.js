@@ -35,7 +35,7 @@ OUTPUT: finish with only this JSON in a \`\`\`json block:
   ],
   "files_used": ["every file the answer relies on"]
 }
-Rules: up to 10 cards; use the kind that fits (a chart for an allocation of points, an article for gear by slot or a move list, a todo for steps to follow). "files" names files exactly as they appear in ./files. Card text is plain text: no markdown tables, no URLs.`;
+Rules: up to 10 cards; prefer several small, focused cards (one idea each, about 3-8 lines) over one long one; use the kind that fits (a chart for an allocation of points, an article for gear by slot or a move list, a todo for steps to follow). "files" names files exactly as they appear in ./files. Card text is plain text: no markdown tables, no URLs.`;
 
 const bad = (msg, code = 400) => Object.assign(new Error(msg), { code });
 const MAX_QUESTION = 600, MAX_CARDS = 10;

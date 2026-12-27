@@ -26,6 +26,12 @@ homelab box, reachable over the tailnet only.
   repo names. Set `OBELISK_GITHUB_USER` to your username; `OBELISK_GITHUB=off` never asks GitHub. Without a token
   GitHub allows 60 lookups an hour, so answers are cached for 10 minutes. Remote URLs lose any embedded
   credentials, and repo text is untrusted and shown as plain text.
+- **Claude Docs.** With the claude brain, "put the goals from my roadmap doc on the board" has the brain find
+  and read the doc through your Claude Docs connector (reads need no approval) and pin that part as a
+  `doc` card: the doc's own Markdown (rendered safely, raw HTML stays text), the section it came from, an
+  OPEN DOC link back (https://claude.ai only) and REFRESH, which asks the brain to read the doc again.
+  + CARD > DOC takes a doc name or link and which part. The core cannot read docs itself, so doc cards come
+  only from the brain, never from + CARD's direct card API. Local/hybrid modes hand these requests to Claude.
 - **System status.** Say or type "system status" (also "pc stats", "what's my PC usage") and the core
   puts live cards for this PC's CPU, RAM, GPU, VRAM and disk on the board on screen: percentage, a bar,
   the last two minutes as a line, and details (threads and model, GB used of total, GPU name, temperature,

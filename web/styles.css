@@ -96,6 +96,10 @@ main { transition: grid-template-columns var(--t-med) var(--ease); }
 .cm-input[type="datetime-local"] { color-scheme: dark; }
 .cm-check { display: flex; align-items: center; gap: 8px; color: var(--ink-dim); font-size: var(--fs-label); letter-spacing: var(--tracking); text-transform: uppercase; cursor: pointer; }
 .cm-check input { accent-color: var(--tone); width: 16px; height: 16px; }
+/* Claude Doc cards (doc) */
+.doc-body { margin-top: 2px; max-height: 190px; overflow: hidden; overflow-wrap: anywhere; -webkit-mask-image: linear-gradient(#000 75%, transparent); mask-image: linear-gradient(#000 75%, transparent); }
+.doc-body.full, .card.sized .doc-body { max-height: none; -webkit-mask-image: none; mask-image: none; }
+#focus .doc-body.full { max-height: 60vh; overflow: auto; }
 /* Project cards (repo) */
 .repo-desc { color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 #focus .repo-desc, .card.sized .repo-desc { display: block; -webkit-line-clamp: unset; }
